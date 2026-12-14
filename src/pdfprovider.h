@@ -7,23 +7,42 @@
 #include <QQuickAsyncImageProvider>
 #include <QSizeF>
 #include <QString>
+#include <QStringList>
 #include <QThreadPool>
+#include <QVector>
+#include <atomic>
 #include <memory>
 
 namespace Poppler {
 class Document;
 }
 
+struct PdfOutlineEntry {
+    QString title;
+    int pageIndex = -1; // 0-based physical page index
+    int depth = 0;
+};
+
+struct PdfSearchHit {
+    int pageIndex = 0;
+    double x = 0.0;
+    double y = 0.0;
+    double w = 0.0;
+    double h = 0.0;
+};
+
 struct PdfDocumentMeta {
     int revision = 0;
     int pageCount = 0;
-    QList<double> pageRatios; // height / width for each page
+    QList<double> pageRatios;   // height / width for each page
+    QStringList pageLabels;     // logical page labels (e.g. "i", "1", "5")
+    QVector<PdfOutlineEntry> outline;
     QString error;
 };
 
 // Holds the active Poppler::Document and a small LRU cache of rendered pages.
 // Accessed from both the GUI thread (revision bumps) and worker threads
-// (document loading and page rendering).
+// (document loading, text searching, and page rendering).
 class PdfStore {
 public:
     PdfStore();
@@ -42,6 +61,11 @@ public:
     // Renders a single page at `targetWidth` pixels (or returns a cached copy).
     // Returns a null QImage if cancelled or if `revision` is stale.
     QImage renderPage(int revision, int pageIndex, int targetWidth);
+
+    // Searches text across all pages of the currently loaded PDF (case-insensitive),
+    // returning normalized [0, 1] bounding rectangles per hit.
+    QVector<PdfSearchHit> searchDocument(int revision, const QString &query,
+                                         const std::atomic_bool &cancelled);
 
 private:
     struct CacheKey {

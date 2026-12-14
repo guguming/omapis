@@ -1,4 +1,5 @@
 #include "papisdb.h"
+#include "journals.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -10,7 +11,6 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
-#include <QStandardPaths>
 #include <QTextStream>
 #include <algorithm>
 #include <functional>
@@ -37,7 +37,6 @@ QString stripQuotes(QString value) {
     return value;
 }
 
-// Parses a minimal INI file (like ~/.config/papis/config) into section -> key -> value.
 QHash<QString, QHash<QString, QString>> parseIni(const QString &path) {
     QHash<QString, QHash<QString, QString>> sections;
     QFile file(path);
@@ -119,11 +118,8 @@ QString normalizeCollectionPath(QString path) {
     return path;
 }
 
-QString pickVenue(const QJsonObject &obj) {
+QString pickFallbackVenue(const QJsonObject &obj) {
     static const QStringList keys = {
-        QStringLiteral("journalAbbreviation"),
-        QStringLiteral("journal"),
-        QStringLiteral("university"),
         QStringLiteral("institution"),
         QStringLiteral("school"),
         QStringLiteral("booktitle"),
@@ -139,26 +135,28 @@ QString pickVenue(const QJsonObject &obj) {
 
 } // namespace
 
+QString PapisDb::resolveLibraryDir(const QString &configPath) {
+    const QString xdgConfig = qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + "/.config");
+    const QString cfg = configPath.isEmpty() ? (xdgConfig + "/papis/config") : configPath;
+    const auto sections = parseIni(cfg);
+    const QString defaultLib = sections.value("settings").value("default-library", "papers");
+    QString libDir = expandUserPath(sections.value(defaultLib).value("dir"));
+    if (libDir.endsWith('/') && libDir.size() > 1)
+        libDir.chop(1);
+    return libDir;
+}
+
 QString PapisDb::resolveDatabasePath(const QString &configPath, const QString &cacheBaseDir) {
     if (const QString envDb = qEnvironmentVariable("OMAPIS_DB"); !envDb.isEmpty() && configPath.isEmpty())
         return expandUserPath(envDb);
-
-    const QString xdgConfig = qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + "/.config");
-    const QString cfg = configPath.isEmpty() ? (xdgConfig + "/papis/config") : configPath;
 
     const QString xdgCache = qEnvironmentVariable("XDG_CACHE_HOME", QDir::homePath() + "/.cache");
     const QString cacheDir = cacheBaseDir.isEmpty()
         ? (xdgCache + "/papis/database/sqlite")
         : cacheBaseDir;
 
-    const auto sections = parseIni(cfg);
-    const QString defaultLib = sections.value("settings").value("default-library", "papers");
-    QString libDir = expandUserPath(sections.value(defaultLib).value("dir"));
-    if (libDir.endsWith('/') && libDir.size() > 1)
-        libDir.chop(1);
-
+    const QString libDir = resolveLibraryDir(configPath);
     if (!libDir.isEmpty()) {
-        // Papis names SQLite cache files as <md5(lib_dir)>-<basename>.sqlite.
         const QByteArray digest = QCryptographicHash::hash(libDir.toUtf8(), QCryptographicHash::Md5).toHex();
         const QString baseName = QFileInfo(libDir).fileName();
         const QString expected = cacheDir + "/" + QString::fromLatin1(digest) + "-" + baseName + ".sqlite";
@@ -172,6 +170,22 @@ QString PapisDb::resolveDatabasePath(const QString &configPath, const QString &c
         return dir.filePath(candidates.first());
 
     return {};
+}
+
+QString PapisDb::classifyDocType(const QString &rawType) {
+    const QString t = rawType.trimmed().toLower();
+    if (t == QLatin1String("article"))
+        return QStringLiteral("article");
+    if (t == QLatin1String("phdthesis") || t == QLatin1String("mastersthesis") || t == QLatin1String("thesis"))
+        return QStringLiteral("thesis");
+    if (t == QLatin1String("patent"))
+        return QStringLiteral("patent");
+    if (t == QLatin1String("inproceedings") || t == QLatin1String("conference") || t == QLatin1String("proceedings"))
+        return QStringLiteral("conference");
+    if (t == QLatin1String("book") || t == QLatin1String("inbook") || t == QLatin1String("incollection")
+        || t == QLatin1String("report") || t == QLatin1String("techreport") || t == QLatin1String("manual"))
+        return QStringLiteral("book");
+    return QStringLiteral("other");
 }
 
 QString PapisDb::formatShortAuthor(const QString &author, const QString &firstFamily) {
@@ -199,7 +213,7 @@ QString PapisDb::formatShortAuthor(const QString &author, const QString &firstFa
     return containsCjk(primary) ? (primary + QStringLiteral(" 等")) : (primary + QStringLiteral(" et al."));
 }
 
-PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath) {
+PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath, const JournalAbbreviator *abbreviator) {
     LoadResult result;
     if (dbPath.isEmpty() || !QFileInfo::exists(dbPath)) {
         result.error = QStringLiteral("Papis database not found");
@@ -226,6 +240,9 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath) {
         return result;
     }
 
+    JournalAbbreviator fallbackAbbrev;
+    const JournalAbbreviator &abbr = abbreviator ? *abbreviator : fallbackAbbrev;
+
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         const auto colText = [&](int col) -> QString {
             const unsigned char *text = sqlite3_column_text(stmt, col);
@@ -239,6 +256,8 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath) {
         const QJsonObject obj = QJsonDocument::fromJson(rawDoc).object();
 
         item.ref = jsonString(obj, QStringLiteral("ref"));
+        item.docType = jsonString(obj, QStringLiteral("type"));
+        item.typeCategory = classifyDocType(item.docType);
         item.title = jsonString(obj, QStringLiteral("title"));
         if (item.title.isEmpty())
             item.title = item.ref.isEmpty() ? QFileInfo(item.docFolder).fileName() : item.ref;
@@ -258,7 +277,13 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath) {
         item.journalAbbreviation = jsonString(obj, QStringLiteral("journalAbbreviation"));
         item.journal = jsonString(obj, QStringLiteral("journal"));
         item.university = jsonString(obj, QStringLiteral("university"));
-        item.venue = pickVenue(obj);
+        const QString fallback = pickFallbackVenue(obj);
+        item.rawVenue = !item.journal.isEmpty() ? item.journal
+                      : !item.university.isEmpty() ? item.university
+                      : !item.journalAbbreviation.isEmpty() ? item.journalAbbreviation
+                      : fallback;
+        item.venue = abbr.formatVenue(item.journal, item.journalAbbreviation, item.university, fallback);
+
         item.doi = jsonString(obj, QStringLiteral("doi"));
         item.url = jsonString(obj, QStringLiteral("url"));
         item.abstractText = jsonString(obj, QStringLiteral("abstract"));
@@ -276,6 +301,7 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath) {
         }
 
         const QStringList rawFiles = jsonStringList(obj, QStringLiteral("files"));
+        item.fileCount = rawFiles.size();
         for (const QString &f : rawFiles) {
             const QString full = QFileInfo(f).isAbsolute() ? f : (item.docFolder + "/" + f);
             item.files << full;
@@ -355,8 +381,6 @@ QVector<CollectionNode> PapisDb::buildCollectionTree(const QVector<PaperItem> &p
         result.push_back(uncat);
     }
 
-    // Collect roots and perform depth-first sorted traversal so children
-    // immediately follow their parent.
     QStringList roots;
     for (auto it = nodes.constBegin(); it != nodes.constEnd(); ++it) {
         if (it.value().parentPath.isEmpty())

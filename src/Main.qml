@@ -20,7 +20,6 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
 
-    // Derived theme surfaces that adapt cleanly to both light and dark Omarchy palettes.
     readonly property color sidebarColor: Qt.tint(
         theme.background,
         Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.03 : 0.035)
@@ -38,11 +37,14 @@ ApplicationWindow {
 
     // Active pane for keyboard navigation: 0 = Collections, 1 = Papers, 2 = PDF.
     property int activePane: 1
+    // Group A (1 + 2): Collection tree + Paper list
     property bool showTree: true
+    // Group B (3 + 4): PDF Outline (default hidden, remembered when Group B toggles) + PDF Preview
     property bool showPreview: true
+    property bool showOutline: false
     property string toastMessage: ""
 
-    readonly property bool typing: docListPane.searchFocused || help.opened
+    readonly property bool typing: docListPane.searchFocused || pdfPane.inputFocused || help.opened
 
     function showToast(message) {
         toastMessage = message
@@ -50,11 +52,11 @@ ApplicationWindow {
     }
 
     function stepPane(delta) {
-        var panes = []
+        let panes = []
         if (showTree) panes.push(0)
         panes.push(1)
         if (showPreview) panes.push(2)
-        var idx = panes.indexOf(activePane)
+        let idx = panes.indexOf(activePane)
         if (idx < 0) idx = 0
         activePane = panes[(idx + delta + panes.length) % panes.length]
     }
@@ -65,14 +67,19 @@ ApplicationWindow {
         onTriggered: win.toastMessage = ""
     }
 
-    // Keyboard shortcuts (single-key bindings stay off while searching or in help).
-    Shortcut { sequence: "?"; enabled: !docListPane.searchFocused; onActivated: help.opened ? help.close() : help.open() }
+    // Keyboard shortcuts (single-key bindings stay off while any text field or help popup is open).
+    Shortcut { sequence: "?"; enabled: !docListPane.searchFocused && !pdfPane.inputFocused; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: docListPane.focusSearch() }
     Shortcut { sequence: "Ctrl+F"; enabled: !help.opened; onActivated: docListPane.focusSearch() }
+    Shortcut { sequence: "Ctrl+Shift+F"; enabled: !help.opened && win.showPreview && pdfPane.showingPdf; onActivated: pdfPane.openPdfSearch() }
+    Shortcut { sequence: "F"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf; onActivated: pdfPane.openPdfSearch() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: { backend.reload(); win.showToast(qsTr("Reloaded")) } }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.setIncludeSubfolders(!backend.includeSubfolders) }
+    Shortcut { sequence: "P"; enabled: !win.typing; onActivated: backend.toggleCurrentPin() }
+    Shortcut { sequence: "T"; enabled: !win.typing && win.showPreview && pdfPane.hasPdf; onActivated: win.showOutline = !win.showOutline }
+    Shortcut { sequence: "V"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf; onActivated: pdfPane.toggleSinglePageMode() }
     Shortcut { sequence: "["; enabled: !win.typing; onActivated: win.showTree = !win.showTree }
     Shortcut { sequence: "]"; enabled: !win.typing; onActivated: win.showPreview = !win.showPreview }
     Shortcut { sequence: "I"; enabled: !win.typing && pdfPane.hasPdf; onActivated: pdfPane.showInfo = !pdfPane.showInfo }
@@ -159,12 +166,13 @@ ApplicationWindow {
     Shortcut { sequence: "PgUp"; enabled: !win.typing && win.showPreview; onActivated: pdfPane.scrollPage(-1) }
     Shortcut {
         sequence: "Escape"
-        enabled: !docListPane.searchFocused && !help.opened && pdfPane.showInfo
-        onActivated: pdfPane.showInfo = false
+        enabled: !docListPane.searchFocused && !pdfPane.inputFocused && !help.opened && (pdfPane.pdfSearchOpen || pdfPane.showInfo)
+        onActivated: {
+            if (pdfPane.pdfSearchOpen) pdfPane.closePdfSearch()
+            else if (pdfPane.showInfo) pdfPane.showInfo = false
+        }
     }
 
-    // Right-to-left languages mirror the window; the Translator sets the
-    // application's layout direction.
     Item {
         anchors.fill: parent
         LayoutMirroring.enabled: win.rightToLeft
@@ -179,40 +187,66 @@ ApplicationWindow {
                 color: SplitHandle.hovered || SplitHandle.pressed ? theme.accent : win.dividerColor
             }
 
+            // Pane 1: Collection tree (Group A left)
             TreePane {
                 id: treePane
                 visible: win.showTree
-                SplitView.preferredWidth: 230
-                SplitView.minimumWidth: 170
-                SplitView.maximumWidth: 380
+                SplitView.preferredWidth: 225
+                SplitView.minimumWidth: 175
+                SplitView.maximumWidth: 360
                 active: win.activePane === 0
                 surfaceColor: win.sidebarColor
                 dividerColor: win.dividerColor
                 mutedColor: win.mutedColor
                 onPaneActivated: win.activePane = 0
+                onCollapseRequested: win.showTree = false
             }
 
+            // Pane 2: Paper list (Group A right)
             DocListPane {
                 id: docListPane
                 SplitView.preferredWidth: 390
-                SplitView.minimumWidth: 250
+                SplitView.minimumWidth: 260
                 SplitView.fillWidth: !win.showPreview
                 active: win.activePane === 1
+                treeCollapsed: !win.showTree
                 dividerColor: win.dividerColor
                 mutedColor: win.mutedColor
                 onPaneActivated: win.activePane = 1
+                onExpandTreeRequested: win.showTree = true
             }
 
+            // Pane 3: PDF Outline / TOC (Group B left; hidden by default, remembered when Group B toggles)
+            OutlinePane {
+                id: outlinePane
+                visible: win.showPreview && win.showOutline && pdfPane.hasPdf
+                SplitView.preferredWidth: 210
+                SplitView.minimumWidth: 160
+                SplitView.maximumWidth: 340
+                surfaceColor: win.sidebarColor
+                dividerColor: win.dividerColor
+                mutedColor: win.mutedColor
+                currentPage: pdfPane.currentPage
+                onCollapseRequested: win.showOutline = false
+                onPageSelected: function(idx) {
+                    pdfPane.showInfo = false
+                    pdfPane.goToPage(idx)
+                }
+            }
+
+            // Pane 4: PDF Preview / Metadata details (Group B right)
             PdfPane {
                 id: pdfPane
                 visible: win.showPreview
                 SplitView.fillWidth: true
                 SplitView.minimumWidth: 300
                 active: win.activePane === 2
+                outlineVisible: outlinePane.visible
                 canvasColor: win.pdfCanvasColor
                 dividerColor: win.dividerColor
                 mutedColor: win.mutedColor
                 onPaneActivated: win.activePane = 2
+                onToggleOutlineRequested: win.showOutline = !win.showOutline
                 onToastRequested: function(msg) { win.showToast(msg) }
             }
         }
@@ -253,7 +287,7 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            spacing: 8
+            spacing: 7
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
@@ -262,7 +296,11 @@ ApplicationWindow {
                     { keys: "j / k", action: qsTr("Move selection or scroll PDF") },
                     { keys: "h / l", action: qsTr("Switch pane or fold collection") },
                     { keys: "/", action: qsTr("Search papers") },
+                    { keys: "f", action: qsTr("Find in PDF") },
+                    { keys: "p", action: qsTr("Pin or unpin paper") },
                     { keys: "s", action: qsTr("Toggle subfolders") },
+                    { keys: "t", action: qsTr("Toggle PDF outline") },
+                    { keys: "v", action: qsTr("Toggle single-page view") },
                     { keys: "o / ↵", action: qsTr("Open PDF externally") },
                     { keys: "i", action: qsTr("Toggle paper details") },
                     { keys: "+ / - / 0", action: qsTr("Zoom PDF") },

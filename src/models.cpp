@@ -1,5 +1,6 @@
 #include "models.h"
 
+#include <QHash>
 #include <QRegularExpression>
 #include <algorithm>
 
@@ -14,24 +15,15 @@ QVariant CollectionTreeModel::data(const QModelIndex &index, int role) const {
         return {};
     const CollectionNode &node = m_allNodes[m_visibleIndices[index.row()]];
     switch (role) {
-    case PathRole:
-        return node.path;
-    case NameRole:
-        return node.name;
-    case DepthRole:
-        return node.depth;
-    case CountRole:
-        return (node.isSpecial || m_includeSubfolders) ? node.recursiveCount : node.directCount;
-    case HasChildrenRole:
-        return node.hasChildren;
-    case ExpandedRole:
-        return m_expanded.contains(node.path);
-    case IsSpecialRole:
-        return node.isSpecial;
-    case SelectedRole:
-        return node.path == m_selectedPath;
-    default:
-        return {};
+    case PathRole: return node.path;
+    case NameRole: return node.name;
+    case DepthRole: return node.depth;
+    case CountRole: return (node.isSpecial || m_includeSubfolders) ? node.recursiveCount : node.directCount;
+    case HasChildrenRole: return node.hasChildren;
+    case ExpandedRole: return m_expanded.contains(node.path);
+    case IsSpecialRole: return node.isSpecial;
+    case SelectedRole: return node.path == m_selectedPath;
+    default: return {};
     }
 }
 
@@ -50,7 +42,6 @@ QHash<int, QByteArray> CollectionTreeModel::roleNames() const {
 
 void CollectionTreeModel::setNodes(QVector<CollectionNode> nodes) {
     m_allNodes = std::move(nodes);
-    // Keep only expanded paths that still exist after reload.
     QSet<QString> validPaths;
     for (const auto &n : m_allNodes)
         validPaths.insert(n.path);
@@ -172,9 +163,13 @@ QVariant PaperListModel::data(const QModelIndex &index, int role) const {
     case TitleRole: return paper->title;
     case YearRole: return paper->year;
     case VenueRole: return paper->venue;
+    case RawVenueRole: return paper->rawVenue;
     case ShortAuthorRole: return paper->shortAuthor;
     case AuthorRole: return paper->author;
+    case DocTypeRole: return paper->docType;
+    case TypeCategoryRole: return paper->typeCategory;
     case HasPdfRole: return !paper->pdfPath.isEmpty();
+    case FileCountRole: return paper->fileCount;
     case PdfPathRole: return paper->pdfPath;
     case DoiRole: return paper->doi;
     case RefRole: return paper->ref;
@@ -185,6 +180,8 @@ QVariant PaperListModel::data(const QModelIndex &index, int role) const {
     case UniversityRole: return paper->university;
     case TimeAddedRole: return paper->timeAdded;
     case DocFolderRole: return paper->docFolder;
+    case PinnedRole: return index.row() < m_pinnedCount;
+    case IsLastPinnedRole: return m_pinnedCount > 0 && index.row() == m_pinnedCount - 1 && m_filteredIndices.size() > m_pinnedCount;
     default: return {};
     }
 }
@@ -195,9 +192,13 @@ QHash<int, QByteArray> PaperListModel::roleNames() const {
         {TitleRole, "title"},
         {YearRole, "year"},
         {VenueRole, "venue"},
+        {RawVenueRole, "rawVenue"},
         {ShortAuthorRole, "shortAuthor"},
         {AuthorRole, "author"},
+        {DocTypeRole, "docType"},
+        {TypeCategoryRole, "typeCategory"},
         {HasPdfRole, "hasPdf"},
+        {FileCountRole, "fileCount"},
         {PdfPathRole, "pdfPath"},
         {DoiRole, "doi"},
         {RefRole, "ref"},
@@ -207,7 +208,9 @@ QHash<int, QByteArray> PaperListModel::roleNames() const {
         {JournalRole, "journal"},
         {UniversityRole, "university"},
         {TimeAddedRole, "timeAdded"},
-        {DocFolderRole, "docFolder"}
+        {DocFolderRole, "docFolder"},
+        {PinnedRole, "pinned"},
+        {IsLastPinnedRole, "isLastPinned"}
     };
 }
 
@@ -239,6 +242,7 @@ bool matchesQuery(const PaperItem &paper, const QStringList &tokens) {
         bool hit = paper.title.contains(token, Qt::CaseInsensitive)
             || paper.author.contains(token, Qt::CaseInsensitive)
             || paper.venue.contains(token, Qt::CaseInsensitive)
+            || paper.rawVenue.contains(token, Qt::CaseInsensitive)
             || paper.journal.contains(token, Qt::CaseInsensitive)
             || paper.university.contains(token, Qt::CaseInsensitive)
             || paper.year.contains(token, Qt::CaseInsensitive)
@@ -270,41 +274,73 @@ bool matchesQuery(const PaperItem &paper, const QStringList &tokens) {
 } // namespace
 
 void PaperListModel::applyFilter(const QString &collectionPath, bool includeSubfolders,
-                                 const QString &searchQuery, const QString &sortBy) {
+                                 const QString &searchQuery, const QString &sortBy,
+                                 bool sortAscending, const QStringList &pinnedIds) {
     beginResetModel();
     m_filteredIndices.clear();
+    m_pinnedSet = QSet<QString>(pinnedIds.begin(), pinnedIds.end());
+    m_pinnedCount = 0;
+
     if (!m_allPapers) {
         endResetModel();
         return;
     }
 
     const QStringList tokens = searchQuery.trimmed().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-    m_filteredIndices.reserve(m_allPapers->size());
-    for (int i = 0; i < m_allPapers->size(); ++i) {
-        const PaperItem &p = (*m_allPapers)[i];
-        if (matchesCollection(p, collectionPath, includeSubfolders) && matchesQuery(p, tokens))
-            m_filteredIndices.push_back(i);
+    const auto &all = *m_allPapers;
+
+    // Build an id -> index lookup so pinned items preserve their pin order at the top
+    // across collection switches (acting like lightweight persistent tabs).
+    QHash<QString, int> idToIndex;
+    idToIndex.reserve(all.size());
+    for (int i = 0; i < all.size(); ++i)
+        idToIndex.insert(all[i].papisId, i);
+
+    QVector<int> pinnedList;
+    QSet<int> pinnedIndexSet;
+    for (const QString &pid : pinnedIds) {
+        const auto it = idToIndex.constFind(pid);
+        if (it == idToIndex.constEnd())
+            continue;
+        const int idx = *it;
+        if (tokens.isEmpty() || matchesQuery(all[idx], tokens)) {
+            pinnedList.push_back(idx);
+            pinnedIndexSet.insert(idx);
+        }
     }
 
-    const auto &all = *m_allPapers;
-    if (sortBy == QLatin1String("title")) {
-        std::stable_sort(m_filteredIndices.begin(), m_filteredIndices.end(), [&](int a, int b) {
-            return all[a].title.localeAwareCompare(all[b].title) < 0;
-        });
-    } else if (sortBy == QLatin1String("added")) {
-        std::stable_sort(m_filteredIndices.begin(), m_filteredIndices.end(), [&](int a, int b) {
-            if (all[a].timeAdded != all[b].timeAdded)
-                return all[a].timeAdded > all[b].timeAdded;
-            return all[a].title.localeAwareCompare(all[b].title) < 0;
-        });
-    } else {
-        // Default: newest year first, then title.
-        std::stable_sort(m_filteredIndices.begin(), m_filteredIndices.end(), [&](int a, int b) {
-            if (all[a].year != all[b].year)
-                return all[a].year > all[b].year;
-            return all[a].title.localeAwareCompare(all[b].title) < 0;
-        });
+    QVector<int> regularList;
+    regularList.reserve(all.size());
+    for (int i = 0; i < all.size(); ++i) {
+        if (pinnedIndexSet.contains(i))
+            continue;
+        const PaperItem &p = all[i];
+        if (matchesCollection(p, collectionPath, includeSubfolders) && matchesQuery(p, tokens))
+            regularList.push_back(i);
     }
+
+    auto comparator = [&](int a, int b) {
+        int cmp = 0;
+        if (sortBy == QLatin1String("title")) {
+            cmp = all[a].title.localeAwareCompare(all[b].title);
+        } else if (sortBy == QLatin1String("added")) {
+            cmp = all[a].timeAdded.compare(all[b].timeAdded);
+            if (cmp == 0)
+                cmp = all[a].title.localeAwareCompare(all[b].title);
+        } else {
+            cmp = all[a].year.compare(all[b].year);
+            if (cmp == 0)
+                cmp = all[a].title.localeAwareCompare(all[b].title);
+        }
+        return sortAscending ? (cmp < 0) : (cmp > 0);
+    };
+
+    std::stable_sort(regularList.begin(), regularList.end(), comparator);
+
+    m_pinnedCount = pinnedList.size();
+    m_filteredIndices.reserve(pinnedList.size() + regularList.size());
+    m_filteredIndices.append(pinnedList);
+    m_filteredIndices.append(regularList);
 
     endResetModel();
 }
@@ -332,11 +368,14 @@ QVariantMap PaperListModel::paperMapAt(int row) const {
     return {
         {QStringLiteral("papisId"), p->papisId},
         {QStringLiteral("ref"), p->ref},
+        {QStringLiteral("docType"), p->docType},
+        {QStringLiteral("typeCategory"), p->typeCategory},
         {QStringLiteral("title"), p->title},
         {QStringLiteral("author"), p->author},
         {QStringLiteral("shortAuthor"), p->shortAuthor},
         {QStringLiteral("year"), p->year},
         {QStringLiteral("venue"), p->venue},
+        {QStringLiteral("rawVenue"), p->rawVenue},
         {QStringLiteral("journal"), p->journal},
         {QStringLiteral("university"), p->university},
         {QStringLiteral("doi"), p->doi},
@@ -346,7 +385,9 @@ QVariantMap PaperListModel::paperMapAt(int row) const {
         {QStringLiteral("docFolder"), p->docFolder},
         {QStringLiteral("pdfPath"), p->pdfPath},
         {QStringLiteral("hasPdf"), !p->pdfPath.isEmpty()},
+        {QStringLiteral("fileCount"), p->fileCount},
         {QStringLiteral("tags"), p->tags},
-        {QStringLiteral("collectionPaths"), p->collectionPaths}
+        {QStringLiteral("collectionPaths"), p->collectionPaths},
+        {QStringLiteral("pinned"), m_pinnedSet.contains(p->papisId)}
     };
 }

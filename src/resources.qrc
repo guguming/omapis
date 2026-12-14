@@ -1,8 +1,10 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file alias="Glyph.qml">Glyph.qml</file>
         <file alias="TreePane.qml">TreePane.qml</file>
         <file alias="DocListPane.qml">DocListPane.qml</file>
+        <file alias="OutlinePane.qml">OutlinePane.qml</file>
         <file alias="PdfPane.qml">PdfPane.qml</file>
         <file alias="omapis.svg">../share/omapis.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

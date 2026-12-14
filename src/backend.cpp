@@ -2,20 +2,41 @@
 
 #include <QClipboard>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QPointer>
 #include <QProcess>
-#include <QRunnable>
+#include <QSaveFile>
 #include <QStandardPaths>
-#include <QThreadPool>
 
-Backend::Backend(std::shared_ptr<PdfStore> pdfStore, const QString &databasePathOverride, QObject *parent)
+namespace {
+
+QString defaultPinsPath() {
+    const QString xdgState = qEnvironmentVariable("XDG_STATE_HOME", QDir::homePath() + "/.local/state");
+    return xdgState + QStringLiteral("/omapis/pins.json");
+}
+
+} // namespace
+
+Backend::Backend(std::shared_ptr<PdfStore> pdfStore,
+                 const QString &databasePathOverride,
+                 const QString &pinsPathOverride,
+                 const QString &journalsPathOverride,
+                 QObject *parent)
     : QObject(parent),
       m_pdfStore(pdfStore ? std::move(pdfStore) : std::make_shared<PdfStore>()),
-      m_dbPathOverride(databasePathOverride) {
+      m_dbPathOverride(databasePathOverride),
+      m_pinsPath(pinsPathOverride.isEmpty() ? defaultPinsPath() : pinsPathOverride),
+      m_journalsPath(journalsPathOverride.isEmpty() ? JournalAbbreviator::defaultConfigPath() : journalsPathOverride),
+      m_libraryDir(PapisDb::resolveLibraryDir()) {
     m_papersModel.setPapers(&m_allPapers);
     m_workPool.setMaxThreadCount(2);
+
+    loadPins();
+    discoverExternalApps();
 
     m_reloadDebounce.setSingleShot(true);
     m_reloadDebounce.setInterval(250);
@@ -33,9 +54,78 @@ Backend::Backend(std::shared_ptr<PdfStore> pdfStore, const QString &databasePath
 
 Backend::~Backend() {
     ++m_loadGeneration;
+    if (m_pdfSearchCancel)
+        m_pdfSearchCancel->store(true, std::memory_order_relaxed);
     m_pdfStore->bumpRevision();
     m_workPool.clear();
     m_workPool.waitForDone(2000);
+}
+
+void Backend::loadPins() {
+    m_pinnedIds.clear();
+    QFile file(m_pinsPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonArray arr = QJsonDocument::fromJson(file.readAll()).array();
+    for (const QJsonValue &v : arr) {
+        const QString id = v.toString().trimmed();
+        if (!id.isEmpty() && !m_pinnedIds.contains(id))
+            m_pinnedIds << id;
+    }
+}
+
+void Backend::savePins() const {
+    if (m_pinsPath.isEmpty())
+        return;
+    const QFileInfo info(m_pinsPath);
+    QDir().mkpath(info.absolutePath());
+    QSaveFile file(m_pinsPath);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    QJsonArray arr;
+    for (const QString &id : m_pinnedIds)
+        arr.append(id);
+    file.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+    file.commit();
+}
+
+void Backend::discoverExternalApps() {
+    struct AppSpec {
+        const char *id;
+        const char *label;
+        const char *exe;
+        bool isFolder;
+    };
+    static const AppSpec specs[] = {
+        {"sioyek", "Sioyek", "sioyek", false},
+        {"papers", "Papers", "papers", false},
+        {"qpdfview", "qpdfview", "qpdfview", false},
+        {"zathura", "Zathura", "zathura", false},
+        {"evince", "Evince", "evince", false},
+        {"okular", "Okular", "okular", false},
+        {"chromium", "Chromium", "chromium", false},
+        {"chrome", "Chrome", "google-chrome-stable", false},
+        {"firefox", "Firefox", "firefox", false},
+        {"brave", "Brave", "brave", false},
+        {"folio", "Folio", "folio", true},
+        {"nautilus", "Files", "nautilus", true},
+        {"dolphin", "Dolphin", "dolphin", true},
+        {"thunar", "Thunar", "thunar", true},
+    };
+
+    m_externalApps.clear();
+    for (const auto &s : specs) {
+        const QString path = QStandardPaths::findExecutable(QString::fromLatin1(s.exe));
+        if (!path.isEmpty()) {
+            m_externalApps.push_back(QVariantMap{
+                {QStringLiteral("id"), QString::fromLatin1(s.id)},
+                {QStringLiteral("label"), QString::fromLatin1(s.label)},
+                {QStringLiteral("executable"), path},
+                {QStringLiteral("isFolder"), s.isFolder}
+            });
+        }
+    }
 }
 
 void Backend::armWatcher() {
@@ -44,20 +134,26 @@ void Backend::armWatcher() {
     if (!m_watcher.directories().isEmpty())
         m_watcher.removePaths(m_watcher.directories());
 
-    if (m_dbPath.isEmpty())
-        return;
-    const QFileInfo info(m_dbPath);
-    if (info.exists())
-        m_watcher.addPath(info.absoluteFilePath());
-    const QString walPath = info.absoluteFilePath() + QStringLiteral("-wal");
-    if (QFileInfo::exists(walPath))
-        m_watcher.addPath(walPath);
-    const QString dirPath = info.absolutePath();
-    if (QDir(dirPath).exists())
-        m_watcher.addPath(dirPath);
+    auto watchPath = [this](const QString &p) {
+        if (!p.isEmpty() && QFileInfo::exists(p))
+            m_watcher.addPath(p);
+    };
+
+    if (!m_dbPath.isEmpty()) {
+        const QFileInfo info(m_dbPath);
+        watchPath(info.absoluteFilePath());
+        watchPath(info.absoluteFilePath() + QStringLiteral("-wal"));
+        watchPath(info.absolutePath());
+    }
+    if (!m_journalsPath.isEmpty()) {
+        const QFileInfo jInfo(m_journalsPath);
+        watchPath(jInfo.absoluteFilePath());
+        watchPath(jInfo.absolutePath());
+    }
 }
 
 void Backend::reload() {
+    m_abbreviator.loadOverrides(m_journalsPath);
     const QString resolved = m_dbPathOverride.isEmpty() ? PapisDb::resolveDatabasePath() : m_dbPathOverride;
     if (resolved != m_dbPath) {
         m_dbPath = resolved;
@@ -67,7 +163,7 @@ void Backend::reload() {
     if (m_dbPath.isEmpty() || !QFileInfo::exists(m_dbPath)) {
         m_allPapers.clear();
         m_collectionsModel.setNodes({});
-        m_papersModel.applyFilter({}, m_includeSubfolders, {}, m_sortBy);
+        m_papersModel.applyFilter({}, m_includeSubfolders, {}, m_sortBy, m_sortAscending, m_pinnedIds);
         m_errorCode = QStringLiteral("missing_db");
         m_errorDetail = m_dbPath;
         m_loading = false;
@@ -84,9 +180,10 @@ void Backend::reload() {
     emit loadingChanged();
 
     const QString pathCopy = m_dbPath;
+    const JournalAbbreviator abbrCopy = m_abbreviator;
     QPointer<Backend> self(this);
-    m_workPool.start([self, gen, pathCopy] {
-        PapisDb::LoadResult result = PapisDb::loadAll(pathCopy);
+    m_workPool.start([self, gen, pathCopy, abbrCopy] {
+        PapisDb::LoadResult result = PapisDb::loadAll(pathCopy, &abbrCopy);
         if (!self)
             return;
         QMetaObject::invokeMethod(self, [self, gen, res = std::move(result)]() mutable {
@@ -116,7 +213,6 @@ void Backend::applyLoadedResult(int generation, PapisDb::LoadResult result) {
     m_collectionsModel.setNodes(PapisDb::buildCollectionTree(m_allPapers));
     m_collectionsModel.setIncludeSubfolders(m_includeSubfolders);
 
-    // If the previously selected collection vanished, fall back to All Papers.
     if (!m_selectedCollection.isEmpty() && m_collectionsModel.rowOfPath(m_selectedCollection) < 0)
         m_selectedCollection.clear();
     m_collectionsModel.setSelectedPath(m_selectedCollection);
@@ -184,11 +280,41 @@ void Backend::setSortBy(const QString &sortBy) {
     if (m_sortBy == normalized)
         return;
     m_sortBy = normalized;
+    m_sortAscending = (normalized == QLatin1String("title"));
     refilter(m_currentPapisId);
 }
 
+void Backend::setSortAscending(bool ascending) {
+    if (m_sortAscending == ascending)
+        return;
+    m_sortAscending = ascending;
+    refilter(m_currentPapisId);
+}
+
+void Backend::toggleSortOrder() {
+    setSortAscending(!m_sortAscending);
+}
+
+void Backend::togglePin(const QString &papisId) {
+    if (papisId.isEmpty())
+        return;
+    const qsizetype idx = m_pinnedIds.indexOf(papisId);
+    if (idx >= 0)
+        m_pinnedIds.removeAt(idx);
+    else
+        m_pinnedIds.prepend(papisId);
+    savePins();
+    refilter(m_currentPapisId);
+}
+
+void Backend::toggleCurrentPin() {
+    if (!m_currentPapisId.isEmpty())
+        togglePin(m_currentPapisId);
+}
+
 void Backend::refilter(const QString &preferredPapisId) {
-    m_papersModel.applyFilter(m_selectedCollection, m_includeSubfolders, m_searchQuery, m_sortBy);
+    m_papersModel.applyFilter(m_selectedCollection, m_includeSubfolders,
+                              m_searchQuery, m_sortBy, m_sortAscending, m_pinnedIds);
     emit filterChanged();
 
     if (m_papersModel.rowCount() == 0) {
@@ -209,6 +335,7 @@ void Backend::selectPaper(int row) {
         m_currentPaper.clear();
         if (changed)
             emit selectionChanged();
+        clearPdfSearch();
         loadCurrentPdf();
         return;
     }
@@ -222,8 +349,10 @@ void Backend::selectPaper(int row) {
     m_currentPaper = m_papersModel.paperMapAt(row);
     emit selectionChanged();
 
-    if (!samePaper || (m_pdfPageCount == 0 && !m_pdfLoading))
+    if (!samePaper || (m_pdfPageCount == 0 && !m_pdfLoading)) {
+        clearPdfSearch();
         loadCurrentPdf();
+    }
 }
 
 void Backend::loadCurrentPdf() {
@@ -231,6 +360,8 @@ void Backend::loadCurrentPdf() {
     m_pdfRevision = revision;
     m_pdfPageCount = 0;
     m_pdfPageRatios.clear();
+    m_pdfPageLabels.clear();
+    m_pdfOutline.clear();
     m_pdfErrorCode.clear();
 
     const QString pdfPath = m_currentPaper.value(QStringLiteral("pdfPath")).toString();
@@ -267,10 +398,136 @@ void Backend::loadCurrentPdf() {
             self->m_pdfPageRatios.reserve(meta.pageRatios.size());
             for (double ratio : meta.pageRatios)
                 self->m_pdfPageRatios.push_back(ratio);
+            self->m_pdfPageLabels = meta.pageLabels;
+            self->m_pdfOutline.clear();
+            self->m_pdfOutline.reserve(meta.outline.size());
+            for (const PdfOutlineEntry &entry : meta.outline) {
+                self->m_pdfOutline.push_back(QVariantMap{
+                    {QStringLiteral("title"), entry.title},
+                    {QStringLiteral("pageIndex"), entry.pageIndex},
+                    {QStringLiteral("depth"), entry.depth}
+                });
+            }
             self->m_pdfErrorCode = meta.error;
             emit self->pdfChanged();
         }, Qt::QueuedConnection);
     });
+}
+
+int Backend::resolvePageInput(const QString &input) const {
+    const QString trimmed = input.trimmed();
+    if (trimmed.isEmpty() || m_pdfPageCount <= 0)
+        return -1;
+
+    // 1. Prefer logical PDF page labels (e.g. "5" -> body page 5, "iv" -> preface iv).
+    for (int i = 0; i < m_pdfPageLabels.size(); ++i) {
+        if (m_pdfPageLabels[i].compare(trimmed, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+
+    // 2. Fall back to 1-based physical page number.
+    bool ok = false;
+    const int physical = trimmed.toInt(&ok);
+    if (ok && physical >= 1)
+        return std::min(m_pdfPageCount - 1, physical - 1);
+
+    return -1;
+}
+
+void Backend::searchPdf(const QString &query) {
+    const QString trimmed = query.trimmed();
+    if (m_pdfSearchCancel)
+        m_pdfSearchCancel->store(true, std::memory_order_relaxed);
+
+    m_pdfSearchQuery = trimmed;
+    m_pdfSearchHits.clear();
+    m_pdfSearchCurrent = -1;
+    m_pdfSearchHighlights.clear();
+
+    if (trimmed.isEmpty() || m_pdfPageCount <= 0) {
+        m_pdfSearching = false;
+        emit pdfSearchChanged();
+        return;
+    }
+
+    const int searchGen = ++m_pdfSearchGen;
+    const int revision = m_pdfRevision;
+    auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+    m_pdfSearchCancel = cancelFlag;
+    m_pdfSearching = true;
+    emit pdfSearchChanged();
+
+    auto store = m_pdfStore;
+    QPointer<Backend> self(this);
+    m_workPool.start([self, store, revision, searchGen, trimmed, cancelFlag] {
+        QVector<PdfSearchHit> hits = store->searchDocument(revision, trimmed, *cancelFlag);
+        if (!self || cancelFlag->load(std::memory_order_relaxed))
+            return;
+        QMetaObject::invokeMethod(self, [self, revision, searchGen, hits = std::move(hits)]() mutable {
+            if (!self || searchGen != self->m_pdfSearchGen || revision != self->m_pdfRevision)
+                return;
+            self->m_pdfSearching = false;
+            self->m_pdfSearchHits = std::move(hits);
+            self->m_pdfSearchHighlights.clear();
+            for (int i = 0; i < self->m_pdfSearchHits.size(); ++i) {
+                const PdfSearchHit &h = self->m_pdfSearchHits[i];
+                const QString key = QString::number(h.pageIndex);
+                QVariantList list = self->m_pdfSearchHighlights.value(key).toList();
+                list.push_back(QVariantMap{
+                    {QStringLiteral("x"), h.x},
+                    {QStringLiteral("y"), h.y},
+                    {QStringLiteral("w"), h.w},
+                    {QStringLiteral("h"), h.h},
+                    {QStringLiteral("hitIndex"), i}
+                });
+                self->m_pdfSearchHighlights.insert(key, list);
+            }
+            self->m_pdfSearchCurrent = self->m_pdfSearchHits.isEmpty() ? -1 : 0;
+            emit self->pdfSearchChanged();
+            if (self->m_pdfSearchCurrent >= 0)
+                emit self->pdfSearchHitReady(self->m_pdfSearchHits[0].pageIndex);
+        }, Qt::QueuedConnection);
+    });
+}
+
+int Backend::nextPdfSearchHit() {
+    if (m_pdfSearchHits.isEmpty())
+        return -1;
+    m_pdfSearchCurrent = (m_pdfSearchCurrent + 1) % m_pdfSearchHits.size();
+    emit pdfSearchChanged();
+    const int page = m_pdfSearchHits[m_pdfSearchCurrent].pageIndex;
+    emit pdfSearchHitReady(page);
+    return page;
+}
+
+int Backend::prevPdfSearchHit() {
+    if (m_pdfSearchHits.isEmpty())
+        return -1;
+    m_pdfSearchCurrent = (m_pdfSearchCurrent - 1 + m_pdfSearchHits.size()) % m_pdfSearchHits.size();
+    emit pdfSearchChanged();
+    const int page = m_pdfSearchHits[m_pdfSearchCurrent].pageIndex;
+    emit pdfSearchHitReady(page);
+    return page;
+}
+
+int Backend::currentPdfSearchPage() const {
+    if (m_pdfSearchCurrent < 0 || m_pdfSearchCurrent >= m_pdfSearchHits.size())
+        return -1;
+    return m_pdfSearchHits[m_pdfSearchCurrent].pageIndex;
+}
+
+void Backend::clearPdfSearch() {
+    if (m_pdfSearchCancel)
+        m_pdfSearchCancel->store(true, std::memory_order_relaxed);
+    ++m_pdfSearchGen;
+    const bool hadState = !m_pdfSearchQuery.isEmpty() || !m_pdfSearchHits.isEmpty() || m_pdfSearching;
+    m_pdfSearchQuery.clear();
+    m_pdfSearchHits.clear();
+    m_pdfSearchCurrent = -1;
+    m_pdfSearchHighlights.clear();
+    m_pdfSearching = false;
+    if (hadState)
+        emit pdfSearchChanged();
 }
 
 bool Backend::openExternalPdf() const {
@@ -284,11 +541,50 @@ bool Backend::openExternalPdf() const {
     return QProcess::startDetached(QStringLiteral("xdg-open"), {pdfPath});
 }
 
+bool Backend::openWithApp(const QString &appId) const {
+    for (const QVariant &v : m_externalApps) {
+        const QVariantMap app = v.toMap();
+        if (app.value(QStringLiteral("id")).toString() != appId)
+            continue;
+        const bool isFolder = app.value(QStringLiteral("isFolder")).toBool();
+        const QString target = isFolder
+            ? m_currentPaper.value(QStringLiteral("docFolder")).toString()
+            : m_currentPaper.value(QStringLiteral("pdfPath")).toString();
+        if (target.isEmpty() || !QFileInfo::exists(target))
+            return false;
+        return QProcess::startDetached(app.value(QStringLiteral("executable")).toString(), {target});
+    }
+    return false;
+}
+
 bool Backend::openPaperFolder() const {
     const QString folder = m_currentPaper.value(QStringLiteral("docFolder")).toString();
     if (folder.isEmpty() || !QDir(folder).exists())
         return false;
+    const QString folio = QStandardPaths::findExecutable(QStringLiteral("folio"));
+    if (!folio.isEmpty())
+        return QProcess::startDetached(folio, {folder});
     return QProcess::startDetached(QStringLiteral("xdg-open"), {folder});
+}
+
+QString Backend::currentAbsolutePath() const {
+    const QString pdf = m_currentPaper.value(QStringLiteral("pdfPath")).toString();
+    if (!pdf.isEmpty())
+        return pdf;
+    return m_currentPaper.value(QStringLiteral("docFolder")).toString();
+}
+
+QString Backend::currentRelativePath() const {
+    const QString abs = currentAbsolutePath();
+    if (abs.isEmpty())
+        return {};
+    if (!m_libraryDir.isEmpty()) {
+        const QDir lib(m_libraryDir);
+        const QString rel = lib.relativeFilePath(abs);
+        if (!rel.startsWith(QStringLiteral("..")))
+            return rel;
+    }
+    return QFileInfo(abs).fileName();
 }
 
 void Backend::copyToClipboard(const QString &text) const {

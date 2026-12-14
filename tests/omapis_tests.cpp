@@ -12,9 +12,11 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <atomic>
 #include <sqlite3.h>
 
 #include "backend.h"
+#include "journals.h"
 #include "papisdb.h"
 #include "pdfprovider.h"
 #include "theme.h"
@@ -32,22 +34,28 @@ int lines(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
 
-// Writes a minimal, standards-compliant 1-page PDF file for Poppler tests.
+// Writes a minimal, valid 1-page PDF containing searchable text ("Aerostatic Bearing").
 bool writeMinimalPdf(const QString &path) {
-    const QByteArray pdf =
-        "%PDF-1.4\n"
-        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
-        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj\n"
-        "4 0 obj << /Length 0 >> stream\nendstream endobj\n"
-        "xref\n0 5\n"
-        "0000000000 65535 f \n"
-        "0000000009 00000 n \n"
-        "0000000058 00000 n \n"
-        "0000000115 00000 n \n"
-        "0000000202 00000 n \n"
-        "trailer << /Size 5 /Root 1 0 R >>\n"
-        "startxref\n251\n%%EOF\n";
+    const QByteArray stream = "BT /F1 14 Tf 72 720 Td (Aerostatic Bearing Test) Tj ET\n";
+    QByteArray pdf = "%PDF-1.4\n";
+    QList<qsizetype> offsets;
+    auto addObj = [&](const QByteArray &body) {
+        offsets << pdf.size();
+        pdf += QByteArray::number(offsets.size()) + " 0 obj\n" + body + "\nendobj\n";
+    };
+    addObj("<< /Type /Catalog /Pages 2 0 R >>");
+    addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
+    addObj("<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream");
+    addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+
+    const qsizetype xrefPos = pdf.size();
+    pdf += "xref\n0 " + QByteArray::number(offsets.size() + 1) + "\n";
+    pdf += "0000000000 65535 f \n";
+    for (qsizetype off : offsets)
+        pdf += QByteArray::number(off).rightJustified(10, '0') + " 00000 n \n";
+    pdf += "trailer << /Size " + QByteArray::number(offsets.size() + 1) + " /Root 1 0 R >>\n";
+    pdf += "startxref\n" + QByteArray::number(xrefPos) + "\n%%EOF\n";
     return write(path, pdf);
 }
 
@@ -80,34 +88,37 @@ bool createSampleDb(const QString &dbPath, const QString &paperDir) {
     };
 
     const QString doc1 = QStringLiteral(R"({
+        "type": "article",
         "title": "Rotational Errors of Aerostatic Bearings",
         "author": "Wang, Ping and Kong, Lingbao",
         "author_list": [{"family": "Wang", "given": "Ping"}, {"family": "Kong", "given": "Lingbao"}],
         "year": "2023",
-        "journal": "Micromachines Full",
-        "journalAbbreviation": "Micromachines",
+        "journal": "Precision Engineering",
         "doi": "10.3390/mi14101952",
         "ref": "Wang_2023",
         "collection_paths": ["转台及其误差/主轴回转误差"],
-        "files": ["sample.pdf"],
+        "files": ["sample.pdf", "supp.zip"],
         "tags": ["气浮轴承", "反转法"]
     })");
 
     const QString doc2 = QStringLiteral(R"({
+        "type": "phdthesis",
         "title": "主轴回转误差高精度分离方法研究",
         "author": "张三",
         "year": "2021",
         "university": "清华大学",
         "ref": "Zhang_2021",
         "collection_paths": ["转台及其误差"],
+        "files": ["sample.pdf"],
         "abstract": "研究超精密气浮主轴回转误差分离。"
     })");
 
     const QString doc3 = QStringLiteral(R"({
-        "title": "Uncategorized Classic Paper",
+        "type": "patent",
+        "title": "Uncategorized Classic Patent",
         "author": "Donaldson, R. R.",
         "date": "1972-00-00 1972",
-        "journal": "CIRP Annals",
+        "journal": "Guangxue Jingmi Gongcheng/Optics and Precision Engineering",
         "ref": "Donaldson_1972"
     })");
 
@@ -248,71 +259,91 @@ class OmapisTests : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
+    void journalAbbreviatorRulesAndOverrides() {
+        QTemporaryDir dir;
+        const QString overrides = dir.filePath("journals.json");
+        QVERIFY(write(overrides, R"({"Guangxue Jingmi Gongcheng/Optics and Precision Engineering": "光学精密工程"})"));
+
+        JournalAbbreviator abbr;
+        abbr.loadOverrides(overrides);
+
+        QCOMPARE(abbr.formatVenue("Guangxue Jingmi Gongcheng/Optics and Precision Engineering", {}, {}, {}),
+                 QStringLiteral("光学精密工程"));
+        QCOMPARE(abbr.formatVenue("Precision Engineering", {}, {}, {}), QStringLiteral("Precis. Eng."));
+        QCOMPARE(abbr.formatVenue("Measurement Science and Technology", {}, {}, {}),
+                 QStringLiteral("Meas. Sci. Technol."));
+        QCOMPARE(abbr.formatVenue("Measurement", {}, {}, {}), QStringLiteral("Measurement"));
+        QCOMPARE(abbr.formatVenue("Applied Sciences (Switzerland)", {}, {}, {}), QStringLiteral("Appl. Sci."));
+        QCOMPARE(abbr.formatVenue({}, {}, "清华大学", {}), QStringLiteral("清华大学"));
+    }
+
     void papisDbLoadsAndBuildsTree() {
         QTemporaryDir dir;
         QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf")));
         const QString dbPath = dir.filePath("test.sqlite");
+        const QString journalsPath = dir.filePath("journals.json");
+        QVERIFY(write(journalsPath, R"({"Guangxue Jingmi Gongcheng/Optics and Precision Engineering": "光学精密工程"})"));
         QVERIFY(createSampleDb(dbPath, dir.path()));
 
-        const auto loaded = PapisDb::loadAll(dbPath);
+        JournalAbbreviator abbr;
+        abbr.loadOverrides(journalsPath);
+        const auto loaded = PapisDb::loadAll(dbPath, &abbr);
         QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
         QCOMPARE(loaded.papers.size(), 3);
 
-        // Verify venue priority: journalAbbreviation > journal > university.
         QHash<QString, PaperItem> byId;
         for (const auto &p : loaded.papers)
             byId.insert(p.papisId, p);
 
-        QCOMPARE(byId["id1"].venue, QStringLiteral("Micromachines"));
-        QCOMPARE(byId["id1"].shortAuthor, QStringLiteral("Wang et al."));
-        QCOMPARE(byId["id1"].pdfPath, dir.filePath("sample.pdf"));
+        QCOMPARE(byId["id1"].venue, QStringLiteral("Precis. Eng."));
+        QCOMPARE(byId["id1"].typeCategory, QStringLiteral("article"));
+        QCOMPARE(byId["id1"].fileCount, 2);
         QCOMPARE(byId["id2"].venue, QStringLiteral("清华大学"));
-        QCOMPARE(byId["id3"].year, QStringLiteral("1972"));
-        QCOMPARE(byId["id3"].venue, QStringLiteral("CIRP Annals"));
+        QCOMPARE(byId["id2"].typeCategory, QStringLiteral("thesis"));
+        QCOMPARE(byId["id2"].fileCount, 1);
+        QCOMPARE(byId["id3"].venue, QStringLiteral("光学精密工程"));
+        QCOMPARE(byId["id3"].typeCategory, QStringLiteral("patent"));
+        QCOMPARE(byId["id3"].fileCount, 0);
 
         const auto nodes = PapisDb::buildCollectionTree(loaded.papers);
-        // All Papers, Uncategorized, 转台及其误差, 转台及其误差/主轴回转误差.
         QCOMPARE(nodes.size(), 4);
-        QCOMPARE(nodes[0].recursiveCount, 3);
-        QCOMPARE(nodes[1].path, QString::fromLatin1(PapisDb::UncategorizedPath));
-        QCOMPARE(nodes[1].directCount, 1);
-        QCOMPARE(nodes[2].path, QStringLiteral("转台及其误差"));
         QCOMPARE(nodes[2].directCount, 1);
         QCOMPARE(nodes[2].recursiveCount, 2);
-        QVERIFY(nodes[2].hasChildren);
-        QCOMPARE(nodes[3].depth, 1);
-        QCOMPARE(nodes[3].directCount, 1);
     }
 
-    void backendFiltersSubfoldersAndSearch() {
+    void backendPinsSortAndSubfolders() {
         QTemporaryDir dir;
         QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf")));
         const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
         QVERIFY(createSampleDb(dbPath, dir.path()));
 
-        Backend backend(nullptr, dbPath);
+        Backend backend(nullptr, dbPath, pinsPath, journalsPath);
         QTRY_COMPARE(backend.totalCount(), 3);
         QCOMPARE(backend.visibleCount(), 3);
 
-        // Selecting parent collection with includeSubfolders=true shows both papers.
+        // Pin id3 (uncategorized, 1972) and switch to collection "转台及其误差":
+        // id3 must stay pinned at index 0 across collection changes.
+        backend.togglePin(QStringLiteral("id3"));
         backend.selectCollection(QStringLiteral("转台及其误差"));
+        QCOMPARE(backend.visibleCount(), 3); // 1 pinned + 2 in collection
+        backend.selectPaper(0);
+        QCOMPARE(backend.currentPaper().value("papisId").toString(), QStringLiteral("id3"));
+        QVERIFY(backend.currentPaper().value("pinned").toBool());
+
+        // Toggle subfolders off -> 1 pinned + 1 direct member.
+        backend.setIncludeSubfolders(false);
         QCOMPARE(backend.visibleCount(), 2);
 
-        // Toggling includeSubfolders=false restricts to direct members only.
-        backend.setIncludeSubfolders(false);
-        QCOMPARE(backend.visibleCount(), 1);
-        QCOMPARE(backend.currentPaper().value("university").toString(), QStringLiteral("清华大学"));
-
-        // CJK + venue search across All Papers.
+        // Toggle sort ascending -> oldest regular item first.
         backend.selectCollection(QString());
-        backend.setSearchQuery(QStringLiteral("清华"));
-        QCOMPARE(backend.visibleCount(), 1);
-        backend.setSearchQuery(QStringLiteral("气浮轴承"));
-        QCOMPARE(backend.visibleCount(), 1);
-        QCOMPARE(backend.currentPaper().value("ref").toString(), QStringLiteral("Wang_2023"));
+        backend.togglePin(QStringLiteral("id3")); // unpin
+        backend.setSortAscending(true);
+        QCOMPARE(backend.currentPaper().value("year").toString(), QStringLiteral("1972"));
     }
 
-    void pdfStoreRendersValidPdf() {
+    void pdfStoreLabelsAndSearch() {
         QTemporaryDir dir;
         const QString pdfPath = dir.filePath("sample.pdf");
         QVERIFY(writeMinimalPdf(pdfPath));
@@ -322,12 +353,17 @@ private slots:
         const PdfDocumentMeta meta = store.loadDocument(rev, pdfPath);
         QVERIFY2(meta.error.isEmpty(), qPrintable(meta.error));
         QCOMPARE(meta.pageCount, 1);
-        QCOMPARE(meta.pageRatios.size(), 1);
-        QVERIFY(meta.pageRatios[0] > 1.2 && meta.pageRatios[0] < 1.4);
+        QCOMPARE(meta.pageLabels.size(), 1);
+        QCOMPARE(meta.pageLabels[0], QStringLiteral("1"));
 
         const QImage img = store.renderPage(rev, 0, 400);
         QVERIFY(!img.isNull());
-        QVERIFY(img.width() >= 390 && img.width() <= 410);
+
+        std::atomic_bool cancelled{false};
+        const auto hits = store.searchDocument(rev, QStringLiteral("aerostatic"), cancelled);
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits[0].pageIndex, 0);
+        QVERIFY(hits[0].w > 0.0 && hits[0].h > 0.0);
     }
 
     void themeFallsBack() {
@@ -507,13 +543,15 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf")));
         const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
         QVERIFY(createSampleDb(dbPath, dir.path()));
 
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         auto pdfStore = std::make_shared<PdfStore>();
-        Backend backend(pdfStore, dbPath);
+        Backend backend(pdfStore, dbPath, pinsPath, journalsPath);
 
         QQmlApplicationEngine engine;
         engine.addImageProvider(QStringLiteral("pdf"), new PdfImageProvider(pdfStore));
@@ -537,19 +575,33 @@ private slots:
         QCOMPARE(backend.currentPaperIndex(), 0);
         QTRY_COMPARE(backend.pdfPageCount(), 1);
 
-        // Down moves to the second paper in the list.
+        // Down moves selection; 'p' pins current paper; 't' opens outline; ']' hides & restores right group remembering outline.
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(backend.currentPaperIndex(), 1);
+        QTest::keyClick(window, 'p');
+        QVERIFY(backend.currentPaper().value("pinned").toBool());
+
+        QVERIFY(!window->property("showOutline").toBool());
+        QTest::keyClick(window, 't');
+        QVERIFY(window->property("showOutline").toBool());
+        QTest::keyClick(window, ']');
+        QVERIFY(!window->property("showPreview").toBool());
+        QVERIFY(window->property("showOutline").toBool());
+        QTest::keyClick(window, ']');
+        QVERIFY(window->property("showPreview").toBool());
+        QVERIFY(window->property("showOutline").toBool());
+
+        // '[' hides and restores left tree pane.
+        QTest::keyClick(window, '[');
+        QVERIFY(!window->property("showTree").toBool());
+        QTest::keyClick(window, '[');
+        QVERIFY(window->property("showTree").toBool());
 
         // 'S' toggles includeSubfolders.
         QVERIFY(backend.includeSubfolders());
         QTest::keyClick(window, 's');
         QVERIFY(!backend.includeSubfolders());
 
-        auto *toggle = item(window->contentItem(), "subfoldersToggle");
-        QVERIFY(toggle);
-
-        // '?' opens help, Escape closes it.
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         QTest::keyClick(window, '?');

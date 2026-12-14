@@ -7,12 +7,16 @@ Rectangle {
     id: root
 
     required property bool active
+    required property bool treeCollapsed
     required property color dividerColor
     required property color mutedColor
 
     readonly property bool searchFocused: searchField.activeFocus
+    // Harmonious, low-glare brick red for file attachment glyphs in both light and dark modes.
+    readonly property color fileGlyphColor: theme.light ? "#C45B5B" : "#D67A7A"
 
     signal paneActivated()
+    signal expandTreeRequested()
 
     color: theme.background
 
@@ -33,10 +37,10 @@ Rectangle {
     function moveSelection(delta) {
         if (paperList.count === 0)
             return
-        var cur = backend.currentPaperIndex
+        let cur = backend.currentPaperIndex
         if (cur < 0)
             cur = 0
-        var next = Math.max(0, Math.min(paperList.count - 1, cur + delta))
+        const next = Math.max(0, Math.min(paperList.count - 1, cur + delta))
         backend.selectPaper(next)
         paperList.positionViewAtIndex(next, ListView.Contain)
     }
@@ -54,16 +58,43 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Compact search & sort bar
+        // Compact search, sort field, sort direction arrow, and item count bar
         Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 38
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10
+                anchors.leftMargin: root.treeCollapsed ? 6 : 10
                 anchors.rightMargin: 8
-                spacing: 6
+                spacing: 5
+
+                // Expand left sidebar button appears here when TreePane is collapsed
+                Rectangle {
+                    objectName: "expandTreeButton"
+                    visible: root.treeCollapsed
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    radius: Math.min(4, theme.radius)
+                    color: expandHover.hovered
+                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                        : "transparent"
+
+                    HoverHandler { id: expandHover }
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        name: "sidebar-left"
+                        iconSize: 15
+                        color: root.mutedColor
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.expandTreeRequested()
+                    }
+                }
 
                 Rectangle {
                     Layout.fillWidth: true
@@ -131,35 +162,80 @@ Rectangle {
                     }
                 }
 
-                // Compact sort cycle button
+                // Sort field + ascending/descending arrow pill
                 Rectangle {
-                    id: sortBtn
-                    objectName: "sortButton"
-                    Layout.preferredWidth: sortLabel.implicitWidth + 14
+                    Layout.preferredWidth: sortRow.implicitWidth + 4
                     Layout.preferredHeight: 26
                     radius: Math.min(4, theme.radius)
-                    color: sortHover.hovered
-                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                        : "transparent"
+                    color: "transparent"
                     border.width: 1
                     border.color: root.dividerColor
 
-                    HoverHandler { id: sortHover }
-
-                    Label {
-                        id: sortLabel
-                        anchors.centerIn: parent
-                        font.pixelSize: 11
-                        color: root.mutedColor
-                        text: backend.sortBy === "title"
-                            ? qsTr("Title")
-                            : (backend.sortBy === "added" ? qsTr("Added") : qsTr("Year"))
-                    }
-
-                    MouseArea {
+                    RowLayout {
+                        id: sortRow
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.cycleSort()
+                        spacing: 0
+
+                        Rectangle {
+                            objectName: "sortButton"
+                            Layout.preferredWidth: sortLabel.implicitWidth + 10
+                            Layout.fillHeight: true
+                            radius: Math.min(3, theme.radius)
+                            color: sortHover.hovered
+                                ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                                : "transparent"
+
+                            HoverHandler { id: sortHover }
+
+                            Label {
+                                id: sortLabel
+                                anchors.centerIn: parent
+                                font.pixelSize: 11
+                                color: root.mutedColor
+                                text: backend.sortBy === "title"
+                                    ? qsTr("Title")
+                                    : (backend.sortBy === "added" ? qsTr("Added") : qsTr("Year"))
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.cycleSort()
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: 1
+                            Layout.fillHeight: true
+                            Layout.topMargin: 5
+                            Layout.bottomMargin: 5
+                            color: root.dividerColor
+                        }
+
+                        Rectangle {
+                            objectName: "sortOrderButton"
+                            Layout.preferredWidth: 22
+                            Layout.fillHeight: true
+                            radius: Math.min(3, theme.radius)
+                            color: orderHover.hovered
+                                ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                                : "transparent"
+
+                            HoverHandler { id: orderHover }
+
+                            Glyph {
+                                anchors.centerIn: parent
+                                name: backend.sortAscending ? "sort-asc" : "sort-desc"
+                                iconSize: 12
+                                color: root.mutedColor
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.toggleSortOrder()
+                            }
+                        }
                     }
                 }
 
@@ -199,150 +275,212 @@ Rectangle {
                 model: backend.papersModel
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                delegate: Rectangle {
-                    id: itemRect
+                delegate: Item {
+                    id: rowWrapper
                     required property int index
+                    required property string papisId
                     required property string title
                     required property string year
                     required property string venue
                     required property string shortAuthor
+                    required property string typeCategory
+                    required property int fileCount
                     required property bool hasPdf
+                    required property bool pinned
+                    required property bool isLastPinned
 
                     readonly property bool isCurrent: index === backend.currentPaperIndex
 
                     width: ListView.view.width
-                    height: 48
-                    radius: Math.min(4, theme.radius)
-                    color: isCurrent
-                        ? (root.active ? theme.colors.selection
-                                       : Qt.rgba(theme.colors.selection.r, theme.colors.selection.g, theme.colors.selection.b, 0.55))
-                        : (itemHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.04) : "transparent")
-
-                    HoverHandler { id: itemHover }
+                    height: isLastPinned ? 56 : 48
 
                     Rectangle {
-                        visible: itemRect.isCurrent && root.active
+                        id: itemRect
                         anchors.left: parent.left
+                        anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.topMargin: 6
-                        anchors.bottomMargin: 6
-                        width: 2
-                        radius: 1
-                        color: theme.accent
-                    }
+                        height: 48
+                        radius: Math.min(4, theme.radius)
+                        color: rowWrapper.isCurrent
+                            ? (root.active ? theme.colors.selection
+                                           : Qt.rgba(theme.colors.selection.r, theme.colors.selection.g, theme.colors.selection.b, 0.55))
+                            : (rowWrapper.pinned
+                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.06 : 0.07)
+                                : (itemHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.04) : "transparent"))
 
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        anchors.topMargin: 5
-                        anchors.bottomMargin: 5
-                        spacing: 2
+                        HoverHandler { id: itemHover }
 
-                        // Primary row: paper title + subtle PDF indicator
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
+                        Rectangle {
+                            visible: rowWrapper.isCurrent && root.active
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            width: 2
+                            radius: 1
+                            color: theme.accent
+                        }
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: itemRect.title
-                                font.pixelSize: 13
-                                font.weight: itemRect.isCurrent ? Font.DemiBold : Font.Medium
-                                color: theme.foreground
-                                elide: Text.ElideRight
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                root.paneActivated()
+                                backend.selectPaper(rowWrapper.index)
                             }
+                            onDoubleClicked: {
+                                root.paneActivated()
+                                backend.selectPaper(rowWrapper.index)
+                                backend.openExternalPdf()
+                            }
+                        }
 
-                            Rectangle {
-                                visible: itemRect.hasPdf
-                                Layout.preferredWidth: pdfTag.implicitWidth + 8
-                                Layout.preferredHeight: 15
-                                radius: Math.min(3, theme.radius)
-                                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b,
-                                               theme.light ? 0.18 : 0.16)
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 8
+                            anchors.topMargin: 5
+                            anchors.bottomMargin: 5
+                            spacing: 2
+
+                            // Primary row: document type glyph + title + pin button (visible if pinned or hovered)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Glyph {
+                                    name: "type-" + rowWrapper.typeCategory
+                                    iconSize: 13
+                                    color: rowWrapper.isCurrent ? theme.foreground : root.mutedColor
+                                    opacity: rowWrapper.isCurrent ? 0.85 : 0.72
+                                }
 
                                 Label {
-                                    id: pdfTag
-                                    anchors.centerIn: parent
-                                    text: "PDF"
-                                    font.pixelSize: 9
+                                    Layout.fillWidth: true
+                                    text: rowWrapper.title
+                                    font.pixelSize: 13
+                                    font.weight: rowWrapper.isCurrent ? Font.DemiBold : Font.Medium
+                                    color: theme.foreground
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    Layout.preferredWidth: 18
+                                    Layout.preferredHeight: 18
+                                    radius: Math.min(3, theme.radius)
+                                    visible: rowWrapper.pinned || itemHover.hovered || pinHover.hovered
+                                    color: pinHover.hovered
+                                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
+                                        : "transparent"
+
+                                    HoverHandler { id: pinHover }
+
+                                    Glyph {
+                                        anchors.centerIn: parent
+                                        name: rowWrapper.pinned ? "pin-filled" : "pin"
+                                        iconSize: 12
+                                        color: rowWrapper.pinned ? theme.accent : root.mutedColor
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: function(mouse) {
+                                            mouse.accepted = true
+                                            backend.togglePin(rowWrapper.papisId)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Secondary row: Year · Abbreviated Venue + trailing Author + fixed File Glyph at far right
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Label {
+                                    visible: rowWrapper.year !== ""
+                                    text: rowWrapper.year
+                                    font.pixelSize: 11
                                     font.weight: Font.DemiBold
-                                    color: theme.light ? theme.foreground : theme.accent
+                                    color: rowWrapper.isCurrent ? theme.foreground : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.78)
+                                }
+
+                                Label {
+                                    visible: rowWrapper.year !== "" && rowWrapper.venue !== ""
+                                    text: "·"
+                                    font.pixelSize: 11
+                                    color: root.mutedColor
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: rowWrapper.venue !== ""
+                                    text: rowWrapper.venue
+                                    font.pixelSize: 11
+                                    color: rowWrapper.isCurrent
+                                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.90)
+                                        : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.74)
+                                    elide: Text.ElideRight
+                                }
+
+                                Item {
+                                    Layout.fillWidth: rowWrapper.venue === ""
+                                }
+
+                                Label {
+                                    visible: rowWrapper.shortAuthor !== ""
+                                    Layout.maximumWidth: 100
+                                    text: rowWrapper.shortAuthor
+                                    font.pixelSize: 11
+                                    color: root.mutedColor
+                                    elide: Text.ElideRight
+                                }
+
+                                // Fixed-slot file indicator glyph: red single / multi folded sheet, or subtle dashed box when empty.
+                                Item {
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+
+                                    Glyph {
+                                        anchors.centerIn: parent
+                                        iconSize: 14
+                                        name: rowWrapper.fileCount > 1
+                                            ? "file-multi"
+                                            : (rowWrapper.fileCount === 1 ? "file-single" : "file-none")
+                                        color: rowWrapper.fileCount > 0 ? root.fileGlyphColor : root.mutedColor
+                                        opacity: rowWrapper.fileCount > 0 ? 0.92 : 0.42
+                                    }
                                 }
                             }
                         }
 
-                        // Secondary row: prioritize Year + Journal Abbreviation / University, then short author
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            Label {
-                                visible: itemRect.year !== ""
-                                text: itemRect.year
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                                color: itemRect.isCurrent ? theme.foreground : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.78)
-                            }
-
-                            Label {
-                                visible: itemRect.year !== "" && itemRect.venue !== ""
-                                text: "·"
-                                font.pixelSize: 11
-                                color: root.mutedColor
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                visible: itemRect.venue !== ""
-                                text: itemRect.venue
-                                font.pixelSize: 11
-                                color: itemRect.isCurrent
-                                    ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.90)
-                                    : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.70)
-                                elide: Text.ElideRight
-                            }
-
-                            Item {
-                                Layout.fillWidth: itemRect.venue === ""
-                            }
-
-                            Label {
-                                visible: itemRect.shortAuthor !== ""
-                                Layout.maximumWidth: 115
-                                text: itemRect.shortAuthor
-                                font.pixelSize: 11
-                                color: root.mutedColor
-                                elide: Text.ElideRight
-                            }
+                        // Subtle divider between normal rows
+                        Rectangle {
+                            visible: !rowWrapper.isCurrent && !rowWrapper.isLastPinned
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: root.dividerColor
+                            opacity: 0.45
                         }
                     }
 
-                    // Hairline separator between non-selected rows
+                    // Distinct separator right below the pinned tabs block
                     Rectangle {
-                        visible: !itemRect.isCurrent
+                        visible: rowWrapper.isLastPinned
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
                         anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 3
                         height: 1
-                        color: root.dividerColor
-                        opacity: 0.45
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: {
-                            root.paneActivated()
-                            backend.selectPaper(itemRect.index)
-                        }
-                        onDoubleClicked: {
-                            root.paneActivated()
-                            backend.selectPaper(itemRect.index)
-                            backend.openExternalPdf()
-                        }
+                        color: theme.accent
+                        opacity: 0.35
                     }
                 }
             }

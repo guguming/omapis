@@ -4,7 +4,8 @@
 #include <QRunnable>
 #include <QStringList>
 #include <algorithm>
-#include <atomic>
+#include <functional>
+#include <poppler-link.h>
 #include <poppler-qt6.h>
 
 namespace {
@@ -12,6 +13,7 @@ namespace {
 constexpr int MaxCachedPages = 16;
 constexpr int MinRenderWidth = 200;
 constexpr int MaxRenderWidth = 2400;
+constexpr int MaxSearchHits = 2000;
 
 class PdfPageResponse : public QQuickImageResponse {
 public:
@@ -60,6 +62,26 @@ private:
     QString m_error;
 };
 
+void collectOutline(const QVector<Poppler::OutlineItem> &items, int depth, int pageCount,
+                    QVector<PdfOutlineEntry> &out) {
+    for (const Poppler::OutlineItem &item : items) {
+        if (item.isNull())
+            continue;
+        PdfOutlineEntry entry;
+        entry.title = item.name().trimmed();
+        entry.depth = depth;
+        if (auto dest = item.destination()) {
+            const int p = dest->pageNumber() - 1; // Poppler destination pageNumber() is 1-based.
+            if (p >= 0 && p < pageCount)
+                entry.pageIndex = p;
+        }
+        if (!entry.title.isEmpty())
+            out.push_back(std::move(entry));
+        if (item.hasChildren())
+            collectOutline(item.children(), depth + 1, pageCount, out);
+    }
+}
+
 } // namespace
 
 PdfStore::PdfStore() = default;
@@ -104,6 +126,7 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
     QList<QSizeF> sizes;
     sizes.reserve(count);
     meta.pageRatios.reserve(count);
+    meta.pageLabels.reserve(count);
 
     for (int i = 0; i < count; ++i) {
         std::unique_ptr<Poppler::Page> page = doc->page(i);
@@ -112,8 +135,14 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
             sz = QSizeF(595.0, 842.0);
         sizes.push_back(sz);
         meta.pageRatios.push_back(sz.height() / sz.width());
+        const QString lbl = page ? page->label().trimmed() : QString();
+        meta.pageLabels.push_back(lbl.isEmpty() ? QString::number(i + 1) : lbl);
     }
     meta.pageCount = count;
+
+    const QVector<Poppler::OutlineItem> rawOutline = doc->outline();
+    if (!rawOutline.isEmpty())
+        collectOutline(rawOutline, 0, count, meta.outline);
 
     QMutexLocker lock(&m_mutex);
     if (revision != m_revision)
@@ -168,9 +197,54 @@ QImage PdfStore::renderPage(int revision, int pageIndex, int targetWidth) {
     return rendered;
 }
 
+QVector<PdfSearchHit> PdfStore::searchDocument(int revision, const QString &query,
+                                               const std::atomic_bool &cancelled) {
+    QVector<PdfSearchHit> hits;
+    const QString needle = query.trimmed();
+    if (needle.isEmpty())
+        return hits;
+
+    int pageCount = 0;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (revision != m_revision || !m_doc)
+            return hits;
+        pageCount = m_pageSizes.size();
+    }
+
+    for (int i = 0; i < pageCount; ++i) {
+        if (cancelled.load(std::memory_order_relaxed))
+            return {};
+
+        QMutexLocker lock(&m_mutex);
+        if (revision != m_revision || !m_doc || i >= m_pageSizes.size())
+            return {};
+
+        std::unique_ptr<Poppler::Page> page = m_doc->page(i);
+        if (!page)
+            continue;
+        const QSizeF pts = m_pageSizes[i];
+        if (pts.width() <= 0.0 || pts.height() <= 0.0)
+            continue;
+
+        const QList<QRectF> rects = page->search(needle, Poppler::Page::IgnoreCase);
+        for (const QRectF &r : rects) {
+            PdfSearchHit hit;
+            hit.pageIndex = i;
+            hit.x = std::clamp(r.x() / pts.width(), 0.0, 1.0);
+            hit.y = std::clamp(r.y() / pts.height(), 0.0, 1.0);
+            hit.w = std::clamp(r.width() / pts.width(), 0.0, 1.0 - hit.x);
+            hit.h = std::clamp(r.height() / pts.height(), 0.0, 1.0 - hit.y);
+            hits.push_back(hit);
+            if (hits.size() >= MaxSearchHits)
+                return hits;
+        }
+    }
+
+    return hits;
+}
+
 PdfImageProvider::PdfImageProvider(std::shared_ptr<PdfStore> store) : m_store(std::move(store)) {
-    // Keep rendering serialized on a single worker thread so Poppler never
-    // fights over the document lock while keeping the GUI thread completely free.
     m_pool.setMaxThreadCount(1);
 }
 

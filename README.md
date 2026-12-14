@@ -1,26 +1,30 @@
 # Omapis
 
-A minimal, keyboard-first three-pane literature browser for [Papis](https://github.com/papis/papis), built for Omarchy with C++ and Qt Quick.
+A minimal, keyboard-first literature browser for [Papis](https://github.com/papis/papis), built for Omarchy with C++ and Qt Quick.
 
-- **Read-only by design**: reads your existing Papis SQLite cache (`database-backend = sqlite`) without locking or duplicating data, and watches the database for live reloads whenever `papis` or an AI agent updates your library.
-- **Three-pane layout**: collapsible collection tree (with an **Include subfolders** toggle), compact two-line paper list prioritizing year and journal abbreviation / university, and an asynchronous `poppler-qt6` PDF preview with metadata fallback.
+- **Read-only by design**: reads your Papis SQLite cache (`database-backend = sqlite`) without locking or duplicating data, and watches the database and `~/.config/omapis/journals.json` for live reloads.
+- **Four-pane grouped layout**: `(1)` collapsible collection tree with **Include subfolders** toggle, `(2)` compact two-line paper list with document-type icons, pinned items, normalized journal abbreviations, and folded-corner file indicators, `(3)` collapsible PDF outline (hidden by default), and `(4)` asynchronous `poppler-qt6` PDF reader with single-page/continuous modes, logical page input, in-PDF search, and external-open menu.
 - **Native Omarchy integration**: follows the active Omarchy theme (light or dark), Hyprland window rounding, and desktop language live.
 
 ## Shortcuts
 
 | Key | Action |
 | :--- | :--- |
-| `j` / `k` or `↓` / `↑` | Move selection or scroll PDF |
+| `j` / `k` or `↓` / `↑` | Move selection or scroll/flip PDF |
 | `h` / `l` or `←` / `→` | Switch pane or expand/collapse collection |
 | `Tab` / `Shift+Tab` | Cycle active pane |
 | `/` or `Ctrl+F` | Search papers |
+| `f` or `Ctrl+Shift+F` | Find text in current PDF |
+| `p` | Pin or unpin current paper across collections |
 | `s` | Toggle include subfolders |
+| `t` | Toggle PDF outline pane |
+| `v` | Toggle single-page / continuous PDF view |
 | `o` or `Enter` | Open PDF externally (`sioyek` / `xdg-open`) |
 | `i` | Toggle paper details / PDF preview |
-| `+` / `-` / `0` | Zoom PDF in / out / fit width |
+| `+` / `-` / `0` | Zoom PDF in / out / fit |
 | `Space` / `PgDn` / `PgUp` | Page through PDF |
-| `[` / `]` | Show or hide left / right pane |
-| `r` | Reload Papis database |
+| `[` / `]` | Hide or show left tree / right preview group |
+| `r` | Reload library & journal overrides |
 | `?` | Show or hide shortcuts |
 | `q` or `Ctrl+Q` | Quit |
 

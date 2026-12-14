@@ -12,28 +12,29 @@ Rectangle {
     required property color mutedColor
 
     signal paneActivated()
+    signal collapseRequested()
 
     color: root.surfaceColor
 
     function moveSelection(delta) {
         if (treeList.count === 0)
             return
-        var cur = backend.selectedCollectionRow
+        let cur = backend.selectedCollectionRow
         if (cur < 0)
             cur = 0
-        var next = Math.max(0, Math.min(treeList.count - 1, cur + delta))
+        const next = Math.max(0, Math.min(treeList.count - 1, cur + delta))
         backend.selectCollectionRow(next)
         treeList.positionViewAtIndex(next, ListView.Contain)
     }
 
     function expandCurrent() {
-        var cur = backend.selectedCollectionRow
+        const cur = backend.selectedCollectionRow
         if (cur >= 0)
             backend.setCollectionExpanded(cur, true)
     }
 
     function collapseCurrent() {
-        var cur = backend.selectedCollectionRow
+        const cur = backend.selectedCollectionRow
         if (cur >= 0)
             backend.collapseOrSelectParent(cur)
     }
@@ -42,30 +43,80 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Slim header
+        // Top bar: collapse sidebar button on the left + Include subfolders toggle on the right.
         Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 38
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 12
+                anchors.leftMargin: 8
                 anchors.rightMargin: 10
-                spacing: 6
+                spacing: 8
+
+                Rectangle {
+                    objectName: "collapseTreeButton"
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    radius: Math.min(4, theme.radius)
+                    color: collapseHover.hovered
+                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                        : "transparent"
+
+                    HoverHandler { id: collapseHover }
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        name: "sidebar-left"
+                        iconSize: 15
+                        color: root.active ? theme.accent : root.mutedColor
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.collapseRequested()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
 
                 Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Collections")
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    color: root.active ? theme.accent : root.mutedColor
+                    text: qsTr("Include subfolders")
+                    font.pixelSize: 11
+                    color: root.mutedColor
                     elide: Text.ElideRight
                 }
 
-                Label {
-                    text: backend.totalCount.toLocaleString(Qt.locale(), 'f', 0)
-                    font.pixelSize: 11
-                    color: root.mutedColor
+                // Compact theme-aware pill toggle button
+                Rectangle {
+                    id: toggleTrack
+                    objectName: "subfoldersToggle"
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 17
+                    radius: theme.radius > 0 ? 8.5 : 0
+                    color: backend.includeSubfolders
+                        ? theme.accent
+                        : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
+
+                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                    Rectangle {
+                        width: 11
+                        height: 11
+                        y: 3
+                        x: backend.includeSubfolders ? parent.width - width - 3 : 3
+                        radius: theme.radius > 0 ? 5.5 : 0
+                        color: backend.includeSubfolders ? theme.accentForeground : theme.foreground
+
+                        Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.setIncludeSubfolders(!backend.includeSubfolders)
+                    }
                 }
             }
 
@@ -78,7 +129,7 @@ Rectangle {
             }
         }
 
-        // Collection tree list
+        // Collection tree list (takes full remaining height)
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -118,7 +169,6 @@ Rectangle {
 
                     HoverHandler { id: rowHover }
 
-                    // Subtle accent indicator bar on the selected row when this pane has focus.
                     Rectangle {
                         visible: rowRect.selected && root.active
                         anchors.left: parent.left
@@ -137,7 +187,6 @@ Rectangle {
                         anchors.rightMargin: 8
                         spacing: 4
 
-                        // Disclosure chevron
                         Item {
                             Layout.preferredWidth: 16
                             Layout.preferredHeight: 24
@@ -177,7 +226,7 @@ Rectangle {
                             text: rowRect.count.toLocaleString(Qt.locale(), 'f', 0)
                             font.pixelSize: 11
                             color: rowRect.selected ? theme.foreground : root.mutedColor
-                            opacity: rowRect.selected ? 0.85 : 0.75
+                            opacity: rowRect.selected ? 0.85 : 0.78
                         }
                     }
 
@@ -203,66 +252,6 @@ Rectangle {
                 text: qsTr("No collections")
                 font.pixelSize: 12
                 color: root.mutedColor
-            }
-        }
-
-        // Bottom footer: Include subfolders toggle
-        Item {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 38
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                height: 1
-                color: root.dividerColor
-            }
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 10
-                spacing: 8
-
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Include subfolders")
-                    font.pixelSize: 12
-                    color: root.mutedColor
-                    elide: Text.ElideRight
-                }
-
-                // Compact theme-aware pill toggle button
-                Rectangle {
-                    id: toggleTrack
-                    objectName: "subfoldersToggle"
-                    Layout.preferredWidth: 34
-                    Layout.preferredHeight: 18
-                    radius: theme.radius > 0 ? 9 : 0
-                    color: backend.includeSubfolders
-                        ? theme.accent
-                        : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
-
-                    Behavior on color { ColorAnimation { duration: 120 } }
-
-                    Rectangle {
-                        width: 12
-                        height: 12
-                        y: 3
-                        x: backend.includeSubfolders ? parent.width - width - 3 : 3
-                        radius: theme.radius > 0 ? 6 : 0
-                        color: backend.includeSubfolders ? theme.accentForeground : theme.foreground
-
-                        Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.setIncludeSubfolders(!backend.includeSubfolders)
-                    }
-                }
             }
         }
     }

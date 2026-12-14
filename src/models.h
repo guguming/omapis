@@ -4,6 +4,7 @@
 
 #include <QAbstractListModel>
 #include <QSet>
+#include <QStringList>
 #include <QVariantMap>
 
 class CollectionTreeModel : public QAbstractListModel {
@@ -60,9 +61,13 @@ public:
         TitleRole,
         YearRole,
         VenueRole,
+        RawVenueRole,
         ShortAuthorRole,
         AuthorRole,
+        DocTypeRole,
+        TypeCategoryRole,
         HasPdfRole,
+        FileCountRole,
         PdfPathRole,
         DoiRole,
         RefRole,
@@ -72,7 +77,9 @@ public:
         JournalRole,
         UniversityRole,
         TimeAddedRole,
-        DocFolderRole
+        DocFolderRole,
+        PinnedRole,
+        IsLastPinnedRole
     };
 
     explicit PaperListModel(QObject *parent = nullptr);
@@ -83,13 +90,17 @@ public:
 
     void setPapers(const QVector<PaperItem> *allPapers);
     void applyFilter(const QString &collectionPath, bool includeSubfolders,
-                     const QString &searchQuery, const QString &sortBy);
+                     const QString &searchQuery, const QString &sortBy,
+                     bool sortAscending, const QStringList &pinnedIds);
 
     const PaperItem *paperAt(int row) const;
     int rowOfPapisId(const QString &papisId) const;
     QVariantMap paperMapAt(int row) const;
+    int pinnedVisibleCount() const { return m_pinnedCount; }
 
 private:
     const QVector<PaperItem> *m_allPapers = nullptr;
     QVector<int> m_filteredIndices;
+    QSet<QString> m_pinnedSet;
+    int m_pinnedCount = 0;
 };

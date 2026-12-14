@@ -1,19 +1,22 @@
 #pragma once
 
+#include "journals.h"
 #include "models.h"
 #include "papisdb.h"
 #include "pdfprovider.h"
 
 #include <QFileSystemWatcher>
 #include <QObject>
+#include <QStringList>
 #include <QThreadPool>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <atomic>
 #include <memory>
 
-// Owns the Papis library state, filter/sort selection, filesystem watcher, and
-// asynchronous PDF metadata loading, exposing properties and actions to QML.
+// Owns the Papis library state, filter/sort/pin selection, journal overrides,
+// external app discovery, and asynchronous PDF metadata/outline/search.
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QAbstractItemModel *collectionsModel READ collectionsModel CONSTANT)
@@ -29,17 +32,30 @@ class Backend : public QObject {
     Q_PROPERTY(bool includeSubfolders READ includeSubfolders WRITE setIncludeSubfolders NOTIFY filterChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY filterChanged)
     Q_PROPERTY(QString sortBy READ sortBy WRITE setSortBy NOTIFY filterChanged)
+    Q_PROPERTY(bool sortAscending READ sortAscending WRITE setSortAscending NOTIFY filterChanged)
     Q_PROPERTY(int currentPaperIndex READ currentPaperIndex NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap currentPaper READ currentPaper NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantList externalApps READ externalApps CONSTANT)
+
     Q_PROPERTY(int pdfRevision READ pdfRevision NOTIFY pdfChanged)
     Q_PROPERTY(int pdfPageCount READ pdfPageCount NOTIFY pdfChanged)
     Q_PROPERTY(QVariantList pdfPageRatios READ pdfPageRatios NOTIFY pdfChanged)
+    Q_PROPERTY(QStringList pdfPageLabels READ pdfPageLabels NOTIFY pdfChanged)
+    Q_PROPERTY(QVariantList pdfOutline READ pdfOutline NOTIFY pdfChanged)
     Q_PROPERTY(bool pdfLoading READ pdfLoading NOTIFY pdfChanged)
     Q_PROPERTY(QString pdfErrorCode READ pdfErrorCode NOTIFY pdfChanged)
+
+    Q_PROPERTY(QString pdfSearchQuery READ pdfSearchQuery NOTIFY pdfSearchChanged)
+    Q_PROPERTY(int pdfSearchCount READ pdfSearchCount NOTIFY pdfSearchChanged)
+    Q_PROPERTY(int pdfSearchCurrent READ pdfSearchCurrent NOTIFY pdfSearchChanged)
+    Q_PROPERTY(bool pdfSearching READ pdfSearching NOTIFY pdfSearchChanged)
+    Q_PROPERTY(QVariantMap pdfSearchHighlights READ pdfSearchHighlights NOTIFY pdfSearchChanged)
 
 public:
     explicit Backend(std::shared_ptr<PdfStore> pdfStore = nullptr,
                      const QString &databasePathOverride = {},
+                     const QString &pinsPathOverride = {},
+                     const QString &journalsPathOverride = {},
                      QObject *parent = nullptr);
     ~Backend() override;
 
@@ -57,14 +73,25 @@ public:
     bool includeSubfolders() const { return m_includeSubfolders; }
     QString searchQuery() const { return m_searchQuery; }
     QString sortBy() const { return m_sortBy; }
+    bool sortAscending() const { return m_sortAscending; }
 
     int currentPaperIndex() const { return m_currentPaperIndex; }
     QVariantMap currentPaper() const { return m_currentPaper; }
+    QVariantList externalApps() const { return m_externalApps; }
+
     int pdfRevision() const { return m_pdfRevision; }
     int pdfPageCount() const { return m_pdfPageCount; }
     QVariantList pdfPageRatios() const { return m_pdfPageRatios; }
+    QStringList pdfPageLabels() const { return m_pdfPageLabels; }
+    QVariantList pdfOutline() const { return m_pdfOutline; }
     bool pdfLoading() const { return m_pdfLoading; }
     QString pdfErrorCode() const { return m_pdfErrorCode; }
+
+    QString pdfSearchQuery() const { return m_pdfSearchQuery; }
+    int pdfSearchCount() const { return m_pdfSearchHits.size(); }
+    int pdfSearchCurrent() const { return m_pdfSearchCurrent; }
+    bool pdfSearching() const { return m_pdfSearching; }
+    QVariantMap pdfSearchHighlights() const { return m_pdfSearchHighlights; }
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE void selectCollection(const QString &path);
@@ -75,9 +102,28 @@ public:
     Q_INVOKABLE void setIncludeSubfolders(bool include);
     Q_INVOKABLE void setSearchQuery(const QString &query);
     Q_INVOKABLE void setSortBy(const QString &sortBy);
+    Q_INVOKABLE void setSortAscending(bool ascending);
+    Q_INVOKABLE void toggleSortOrder();
     Q_INVOKABLE void selectPaper(int row);
+    Q_INVOKABLE void togglePin(const QString &papisId);
+    Q_INVOKABLE void toggleCurrentPin();
+
+    // Logical page label lookup (matches PDF page label first, then 1-based physical page).
+    Q_INVOKABLE int resolvePageInput(const QString &input) const;
+
+    // In-PDF text search.
+    Q_INVOKABLE void searchPdf(const QString &query);
+    Q_INVOKABLE int nextPdfSearchHit();
+    Q_INVOKABLE int prevPdfSearchHit();
+    Q_INVOKABLE int currentPdfSearchPage() const;
+    Q_INVOKABLE void clearPdfSearch();
+
+    // External opening and path copying.
     Q_INVOKABLE bool openExternalPdf() const;
+    Q_INVOKABLE bool openWithApp(const QString &appId) const;
     Q_INVOKABLE bool openPaperFolder() const;
+    Q_INVOKABLE QString currentRelativePath() const;
+    Q_INVOKABLE QString currentAbsolutePath() const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
 
 signals:
@@ -86,29 +132,41 @@ signals:
     void filterChanged();
     void selectionChanged();
     void pdfChanged();
+    void pdfSearchChanged();
+    void pdfSearchHitReady(int pageIndex);
 
 private:
     void applyLoadedResult(int generation, PapisDb::LoadResult result);
     void refilter(const QString &preferredPapisId = {});
     void loadCurrentPdf();
+    void loadPins();
+    void savePins() const;
+    void discoverExternalApps();
     void armWatcher();
 
     std::shared_ptr<PdfStore> m_pdfStore;
     QString m_dbPathOverride;
+    QString m_pinsPath;
+    QString m_journalsPath;
+    QString m_libraryDir;
     QString m_dbPath;
     QString m_errorCode;
     QString m_errorDetail;
     bool m_loading = false;
     int m_loadGeneration = 0;
 
+    JournalAbbreviator m_abbreviator;
     QVector<PaperItem> m_allPapers;
     CollectionTreeModel m_collectionsModel;
     PaperListModel m_papersModel;
+    QStringList m_pinnedIds;
+    QVariantList m_externalApps;
 
     QString m_selectedCollection;
     bool m_includeSubfolders = true;
     QString m_searchQuery;
     QString m_sortBy = QStringLiteral("year");
+    bool m_sortAscending = false;
 
     int m_currentPaperIndex = -1;
     QString m_currentPapisId;
@@ -117,8 +175,18 @@ private:
     int m_pdfRevision = 0;
     int m_pdfPageCount = 0;
     QVariantList m_pdfPageRatios;
+    QStringList m_pdfPageLabels;
+    QVariantList m_pdfOutline;
     bool m_pdfLoading = false;
     QString m_pdfErrorCode;
+
+    QString m_pdfSearchQuery;
+    QVector<PdfSearchHit> m_pdfSearchHits;
+    int m_pdfSearchCurrent = -1;
+    bool m_pdfSearching = false;
+    QVariantMap m_pdfSearchHighlights;
+    int m_pdfSearchGen = 0;
+    std::shared_ptr<std::atomic_bool> m_pdfSearchCancel;
 
     QFileSystemWatcher m_watcher;
     QTimer m_reloadDebounce;
