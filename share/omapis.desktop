@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omapis
+Comment=Minimal Papis literature browser
+Comment[da]=Minimalistisk Papis-litteraturviser
+Comment[zh_CN]=极简 Papis 文献浏览与阅读器
+Exec=omapis %f
+Icon=omapis
+Terminal=false
+Categories=Office;Education;Literature;
+StartupWMClass=omapis
