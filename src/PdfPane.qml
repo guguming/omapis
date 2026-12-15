@@ -42,23 +42,30 @@ Rectangle {
     property int selectionPage: -1
     property var selectionRects: []
     property string selectionText: ""
-    property real selectionAnchorX: 0
-    property real selectionAnchorY: 0
-    property bool selectingPdfText: false
-    property bool selectionMoved: false
-    property bool pendingSelectionValid: false
-    property int pendingSelectionPage: -1
-    property real pendingSelectionX: 0
-    property real pendingSelectionY: 0
     readonly property bool hasSelection: selectionText.trim() !== "" && selectionPage >= 0
 
-    Timer {
-        id: selectionDragTimer
-        interval: 16
-        repeat: false
-        onTriggered: {
-            if (root.pendingSelectionValid)
-                root.applyPendingPdfSelection()
+    QtObject {
+        id: selectionState
+        property real anchorX: 0
+        property real anchorY: 0
+        property bool selecting: false
+        property bool moved: false
+        property bool pendingValid: false
+        property int pendingPage: -1
+        property real pendingX: 0
+        property real pendingY: 0
+        property Timer dragTimer: Timer {
+            interval: 16
+            repeat: false
+            onTriggered: {
+                if (selectionState.pendingValid)
+                    root.applyPendingPdfSelection()
+            }
+        }
+
+        function clearPending() {
+            dragTimer.stop()
+            pendingValid = false
         }
     }
 
@@ -82,6 +89,54 @@ Rectangle {
         return root.singlePageMode ? singlePageFlick.fitWidth : pdfList.fitWidth
     }
 
+    function computePageWidth(fitW, availW, minUnzoomedW) {
+        if (!root.customZoom)
+            return Math.max(minUnzoomedW, Math.round(fitW))
+        const anchor = root.zoomAnchorWidth > 0 ? root.zoomAnchorWidth : fitW
+        const target = Math.max(200, Math.round(anchor * root.zoom))
+        return root.zoom <= 1.0 ? Math.min(target, Math.round(availW)) : target
+    }
+
+    function applyHorizontalCenterTo(flick) {
+        if (flick.width <= 0 || flick.contentWidth <= 0)
+            return
+        const minX = flick.originX
+        const maxX = Math.max(minX, flick.originX + flick.contentWidth - flick.width)
+        const centered = flick.originX + (flick.contentWidth - flick.width) / 2
+        flick.adjustingContentX = true
+        flick.contentX = root.clampSnap(centered + flick.hCenterOffset, minX, maxX)
+        flick.adjustingContentX = false
+    }
+
+    function updateHorizontalCenterOffset(flick) {
+        if (flick.adjustingContentX || flick.width <= 0)
+            return
+        if (flick.contentWidth > flick.width)
+            flick.hCenterOffset = flick.contentX - (flick.originX + (flick.contentWidth - flick.width) / 2)
+        else
+            flick.hCenterOffset = 0
+    }
+
+    function syncOrDebounceRenderWidth(view, timer, isReady, immediate) {
+        if (!isReady || view.renderWidth === view.desiredRenderWidth)
+            return
+        if (view.renderWidth === 0 || immediate) {
+            if (immediate)
+                timer.stop()
+            view.renderWidth = view.desiredRenderWidth
+            return
+        }
+        if (root.resizingPane)
+            timer.stop()
+        else
+            timer.restart()
+    }
+
+    function commitDebouncedRenderWidth(view) {
+        if (view.visible && !root.resizingPane)
+            view.renderWidth = view.desiredRenderWidth
+    }
+
     function persistReadingState() {
         if (root.restoringState || !root.hasPdf || backend.pdfPageCount <= 0)
             return
@@ -90,15 +145,10 @@ Rectangle {
 
     onResizingPaneChanged: {
         if (!resizingPane) {
-            if (pdfList.visible && pdfList.width > 0 && pdfList.renderWidth !== pdfList.desiredRenderWidth) {
-                pdfRenderDebounce.stop()
-                pdfList.renderWidth = pdfList.desiredRenderWidth
-            }
-            if (singlePageFlick.visible && singlePageFlick.width > 0 && singlePageFlick.height > 0
-                && singlePageFlick.renderWidth !== singlePageFlick.desiredRenderWidth) {
-                singleRenderDebounce.stop()
-                singlePageFlick.renderWidth = singlePageFlick.desiredRenderWidth
-            }
+            root.syncOrDebounceRenderWidth(pdfList, pdfRenderDebounce,
+                pdfList.visible && pdfList.width > 0, true)
+            root.syncOrDebounceRenderWidth(singlePageFlick, singleRenderDebounce,
+                singlePageFlick.visible && singlePageFlick.width > 0 && singlePageFlick.height > 0, true)
             Qt.callLater(root.prefetchNeighbors)
         }
     }
@@ -275,9 +325,8 @@ Rectangle {
     }
 
     function clearPdfSelection() {
-        selectionDragTimer.stop()
-        root.pendingSelectionValid = false
-        root.selectingPdfText = false
+        selectionState.clearPending()
+        selectionState.selecting = false
         if (root.selectionPage === -1 && root.selectionRects.length === 0 && root.selectionText === "")
             return
         root.selectionPage = -1
@@ -287,56 +336,56 @@ Rectangle {
 
     function beginPdfSelection(pageIndex, xNorm, yNorm) {
         root.paneActivated()
-        selectionDragTimer.stop()
-        root.pendingSelectionValid = false
-        root.selectingPdfText = true
+        selectionState.clearPending()
+        selectionState.selecting = true
         root.selectionPage = pageIndex
-        root.selectionAnchorX = xNorm
-        root.selectionAnchorY = yNorm
-        root.selectionMoved = false
+        selectionState.anchorX = xNorm
+        selectionState.anchorY = yNorm
+        selectionState.moved = false
         root.selectionRects = []
         root.selectionText = ""
     }
 
     function applyPendingPdfSelection() {
-        if (!root.selectingPdfText || !root.pendingSelectionValid || root.pendingSelectionPage !== root.selectionPage) {
-            root.pendingSelectionValid = false
+        if (!selectionState.selecting || !selectionState.pendingValid
+            || selectionState.pendingPage !== root.selectionPage) {
+            selectionState.pendingValid = false
             return
         }
-        const pageIndex = root.pendingSelectionPage
-        const xNorm = root.pendingSelectionX
-        const yNorm = root.pendingSelectionY
-        root.pendingSelectionValid = false
-        const res = backend.pdfSelectionBetween(pageIndex, root.selectionAnchorX, root.selectionAnchorY,
+        const pageIndex = selectionState.pendingPage
+        const xNorm = selectionState.pendingX
+        const yNorm = selectionState.pendingY
+        selectionState.pendingValid = false
+        const res = backend.pdfSelectionBetween(pageIndex, selectionState.anchorX, selectionState.anchorY,
                                                 xNorm, yNorm)
         root.selectionText = res.text || ""
         root.selectionRects = res.rects || []
     }
 
     function updatePdfSelection(pageIndex, xNorm, yNorm) {
-        if (!root.selectingPdfText || pageIndex !== root.selectionPage)
+        if (!selectionState.selecting || pageIndex !== root.selectionPage)
             return
-        root.selectionMoved = true
-        root.pendingSelectionPage = pageIndex
-        root.pendingSelectionX = xNorm
-        root.pendingSelectionY = yNorm
-        root.pendingSelectionValid = true
+        selectionState.moved = true
+        selectionState.pendingPage = pageIndex
+        selectionState.pendingX = xNorm
+        selectionState.pendingY = yNorm
+        selectionState.pendingValid = true
         // Leading-edge update for responsiveness, then at most one trailing call
         // every 16 ms while the pointer keeps moving.
-        if (!selectionDragTimer.running) {
+        if (!selectionState.dragTimer.running) {
             root.applyPendingPdfSelection()
-            selectionDragTimer.start()
+            selectionState.dragTimer.start()
         }
     }
 
     function endPdfSelection() {
-        if (!root.selectingPdfText)
+        if (!selectionState.selecting)
             return
-        selectionDragTimer.stop()
-        if (root.pendingSelectionValid)
+        selectionState.dragTimer.stop()
+        if (selectionState.pendingValid)
             root.applyPendingPdfSelection()
-        root.selectingPdfText = false
-        if (!root.selectionMoved || root.selectionText.trim() === "") {
+        selectionState.selecting = false
+        if (!selectionState.moved || root.selectionText.trim() === "") {
             root.selectionPage = -1
             root.selectionRects = []
             root.selectionText = ""
@@ -345,9 +394,8 @@ Rectangle {
 
     function selectPdfWordAt(pageIndex, xNorm, yNorm) {
         root.paneActivated()
-        selectionDragTimer.stop()
-        root.pendingSelectionValid = false
-        root.selectingPdfText = false
+        selectionState.clearPending()
+        selectionState.selecting = false
         const res = backend.pdfWordAt(pageIndex, xNorm, yNorm)
         root.selectionPage = pageIndex
         root.selectionText = res.text || ""
@@ -451,7 +499,7 @@ Rectangle {
 
             if (root.singlePageMode) {
                 singlePageFlick.contentY = 0
-                singlePageFlick.applyHorizontalCenter()
+                root.applyHorizontalCenterTo(singlePageFlick)
                 root.restoringState = false
                 Qt.callLater(root.prefetchNeighbors)
             } else {
@@ -462,7 +510,7 @@ Rectangle {
                         pdfList.positionViewAtIndex(savedPage, ListView.Beginning)
                     else
                         pdfList.contentY = -pdfList.topMargin
-                    pdfList.applyHorizontalCenter()
+                    root.applyHorizontalCenterTo(pdfList)
                     root.restoringState = false
                     root.prefetchNeighbors()
                 })
@@ -1121,25 +1169,7 @@ Rectangle {
                 property real hCenterOffset: 0
                 property bool adjustingContentX: false
 
-                function applyHorizontalCenter() {
-                    if (width <= 0 || contentWidth <= 0)
-                        return
-                    const minX = originX
-                    const maxX = Math.max(minX, originX + contentWidth - width)
-                    const centered = originX + (contentWidth - width) / 2
-                    adjustingContentX = true
-                    contentX = root.clampSnap(centered + hCenterOffset, minX, maxX)
-                    adjustingContentX = false
-                }
-
-                onContentXChanged: {
-                    if (!adjustingContentX && width > 0) {
-                        if (contentWidth > width)
-                            hCenterOffset = contentX - (originX + (contentWidth - width) / 2)
-                        else
-                            hCenterOffset = 0
-                    }
-                }
+                onContentXChanged: root.updateHorizontalCenterOffset(pdfList)
 
                 onMovementEnded: {
                     contentY = root.snapPixel(contentY)
@@ -1153,41 +1183,23 @@ Rectangle {
                     ? Math.max(760, Math.round((height - 28) / Math.max(0.2, backend.pdfDefaultPageRatio) * 1.15))
                     : availW
                 readonly property real fitWidth: Math.min(availW, comfortMaxW)
-                readonly property int pageWidth: {
-                    if (!root.customZoom)
-                        return Math.max(240, Math.round(fitWidth))
-                    const anchor = root.zoomAnchorWidth > 0 ? root.zoomAnchorWidth : fitWidth
-                    const target = Math.max(200, Math.round(anchor * root.zoom))
-                    return root.zoom <= 1.0 ? Math.min(target, Math.round(availW)) : target
-                }
+                readonly property int pageWidth: root.computePageWidth(fitWidth, availW, 240)
                 readonly property int desiredRenderWidth: Math.max(200, Math.round(pageWidth * root.dpr))
                 property int renderWidth: 0
 
                 onVisibleChanged: {
-                    if (visible && width > 0 && renderWidth !== desiredRenderWidth) {
-                        pdfRenderDebounce.stop()
-                        renderWidth = desiredRenderWidth
-                    }
+                    root.syncOrDebounceRenderWidth(pdfList, pdfRenderDebounce, visible && width > 0, true)
                     if (visible)
-                        applyHorizontalCenter()
+                        root.applyHorizontalCenterTo(pdfList)
                 }
                 onWidthChanged: {
-                    if (visible && width > 0 && renderWidth === 0)
-                        renderWidth = desiredRenderWidth
-                    applyHorizontalCenter()
+                    if (renderWidth === 0)
+                        root.syncOrDebounceRenderWidth(pdfList, pdfRenderDebounce, visible && width > 0, false)
+                    root.applyHorizontalCenterTo(pdfList)
                 }
-                onContentWidthChanged: applyHorizontalCenter()
+                onContentWidthChanged: root.applyHorizontalCenterTo(pdfList)
                 onDesiredRenderWidthChanged: {
-                    if (!visible || width <= 0)
-                        return
-                    if (renderWidth === 0) {
-                        renderWidth = desiredRenderWidth
-                    } else if (desiredRenderWidth !== renderWidth) {
-                        if (root.resizingPane)
-                            pdfRenderDebounce.stop()
-                        else
-                            pdfRenderDebounce.restart()
-                    }
+                    root.syncOrDebounceRenderWidth(pdfList, pdfRenderDebounce, visible && width > 0, false)
                 }
                 onRenderWidthChanged: {
                     if (visible)
@@ -1197,10 +1209,7 @@ Rectangle {
                 Timer {
                     id: pdfRenderDebounce
                     interval: 160
-                    onTriggered: {
-                        if (pdfList.visible && !root.resizingPane)
-                            pdfList.renderWidth = pdfList.desiredRenderWidth
-                    }
+                    onTriggered: root.commitDebouncedRenderWidth(pdfList)
                 }
 
                 delegate: Item {
@@ -1280,25 +1289,7 @@ Rectangle {
                 property real hCenterOffset: 0
                 property bool adjustingContentX: false
 
-                function applyHorizontalCenter() {
-                    if (width <= 0 || contentWidth <= 0)
-                        return
-                    const minX = originX
-                    const maxX = Math.max(minX, originX + contentWidth - width)
-                    const centered = originX + (contentWidth - width) / 2
-                    adjustingContentX = true
-                    contentX = root.clampSnap(centered + hCenterOffset, minX, maxX)
-                    adjustingContentX = false
-                }
-
-                onContentXChanged: {
-                    if (!adjustingContentX && width > 0) {
-                        if (contentWidth > width)
-                            hCenterOffset = contentX - (originX + (contentWidth - width) / 2)
-                        else
-                            hCenterOffset = 0
-                    }
-                }
+                onContentXChanged: root.updateHorizontalCenterOffset(singlePageFlick)
 
                 onMovementEnded: {
                     contentY = root.snapPixel(contentY)
@@ -1311,46 +1302,32 @@ Rectangle {
                 readonly property real availW: Math.max(220, width - 28)
                 readonly property real fitWidthByH: Math.max(220, (height - 28) / Math.max(0.2, pageRatio))
                 readonly property real fitWidth: Math.min(availW, fitWidthByH)
-                readonly property int sheetWidth: {
-                    if (!root.customZoom)
-                        return Math.max(200, Math.round(fitWidth))
-                    const anchor = root.zoomAnchorWidth > 0 ? root.zoomAnchorWidth : fitWidth
-                    const target = Math.max(200, Math.round(anchor * root.zoom))
-                    return root.zoom <= 1.0 ? Math.min(target, Math.round(availW)) : target
-                }
+                readonly property int sheetWidth: root.computePageWidth(fitWidth, availW, 200)
                 readonly property int sheetHeight: Math.round(sheetWidth * pageRatio)
                 readonly property int desiredRenderWidth: Math.max(200, Math.round(sheetWidth * root.dpr))
                 property int renderWidth: 0
 
                 onVisibleChanged: {
-                    if (visible && width > 0 && height > 0 && renderWidth !== desiredRenderWidth) {
-                        singleRenderDebounce.stop()
-                        renderWidth = desiredRenderWidth
-                    }
+                    root.syncOrDebounceRenderWidth(singlePageFlick, singleRenderDebounce,
+                        visible && width > 0 && height > 0, true)
                     if (visible)
-                        applyHorizontalCenter()
+                        root.applyHorizontalCenterTo(singlePageFlick)
                 }
                 onWidthChanged: {
-                    if (visible && width > 0 && height > 0 && renderWidth === 0)
-                        renderWidth = desiredRenderWidth
-                    applyHorizontalCenter()
+                    if (renderWidth === 0)
+                        root.syncOrDebounceRenderWidth(singlePageFlick, singleRenderDebounce,
+                            visible && width > 0 && height > 0, false)
+                    root.applyHorizontalCenterTo(singlePageFlick)
                 }
-                onContentWidthChanged: applyHorizontalCenter()
+                onContentWidthChanged: root.applyHorizontalCenterTo(singlePageFlick)
                 onHeightChanged: {
-                    if (visible && width > 0 && height > 0 && renderWidth === 0)
-                        renderWidth = desiredRenderWidth
+                    if (renderWidth === 0)
+                        root.syncOrDebounceRenderWidth(singlePageFlick, singleRenderDebounce,
+                            visible && width > 0 && height > 0, false)
                 }
                 onDesiredRenderWidthChanged: {
-                    if (!visible || width <= 0 || height <= 0)
-                        return
-                    if (renderWidth === 0) {
-                        renderWidth = desiredRenderWidth
-                    } else if (desiredRenderWidth !== renderWidth) {
-                        if (root.resizingPane)
-                            singleRenderDebounce.stop()
-                        else
-                            singleRenderDebounce.restart()
-                    }
+                    root.syncOrDebounceRenderWidth(singlePageFlick, singleRenderDebounce,
+                        visible && width > 0 && height > 0, false)
                 }
                 onRenderWidthChanged: {
                     if (visible)
@@ -1360,10 +1337,7 @@ Rectangle {
                 Timer {
                     id: singleRenderDebounce
                     interval: 160
-                    onTriggered: {
-                        if (singlePageFlick.visible && !root.resizingPane)
-                            singlePageFlick.renderWidth = singlePageFlick.desiredRenderWidth
-                    }
+                    onTriggered: root.commitDebouncedRenderWidth(singlePageFlick)
                 }
 
                 MouseArea {
