@@ -54,29 +54,16 @@ Rectangle {
                 anchors.rightMargin: 10
                 spacing: 8
 
-                Rectangle {
+                IconButton {
                     objectName: "collapseTreeButton"
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: collapseHover.hovered
-                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                        : "transparent"
-
-                    HoverHandler { id: collapseHover }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "sidebar-left"
-                        iconSize: 15
-                        color: root.active ? theme.accent : root.mutedColor
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.collapseRequested()
-                    }
+                    glyph: "sidebar-left"
+                    iconSize: 15
+                    muted: true
+                    mutedColor: root.mutedColor
+                    accentIcon: root.active
+                    onClicked: root.collapseRequested()
                 }
 
                 Item { Layout.fillWidth: true }

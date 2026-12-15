@@ -2,6 +2,9 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="Glyph.qml">Glyph.qml</file>
+        <file alias="IconButton.qml">IconButton.qml</file>
+        <file alias="FileRow.qml">FileRow.qml</file>
+        <file alias="PaperDetailsPane.qml">PaperDetailsPane.qml</file>
         <file alias="TreePane.qml">TreePane.qml</file>
         <file alias="DocListPane.qml">DocListPane.qml</file>
         <file alias="OutlinePane.qml">OutlinePane.qml</file>

@@ -31,29 +31,15 @@ Rectangle {
                 anchors.rightMargin: 12
                 spacing: 6
 
-                Rectangle {
+                IconButton {
                     objectName: "collapseOutlineButton"
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: closeHover.hovered
-                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                        : "transparent"
-
-                    HoverHandler { id: closeHover }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "toc"
-                        iconSize: 15
-                        color: root.mutedColor
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.collapseRequested()
-                    }
+                    glyph: "toc"
+                    iconSize: 15
+                    muted: true
+                    mutedColor: root.mutedColor
+                    onClicked: root.collapseRequested()
                 }
 
                 Item { Layout.fillWidth: true }

@@ -70,30 +70,16 @@ Rectangle {
                 spacing: 5
 
                 // Expand left sidebar button appears here when TreePane is collapsed
-                Rectangle {
+                IconButton {
                     objectName: "expandTreeButton"
                     visible: root.treeCollapsed
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: expandHover.hovered
-                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                        : "transparent"
-
-                    HoverHandler { id: expandHover }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "sidebar-left"
-                        iconSize: 15
-                        color: root.mutedColor
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.expandTreeRequested()
-                    }
+                    glyph: "sidebar-left"
+                    iconSize: 15
+                    muted: true
+                    mutedColor: root.mutedColor
+                    onClicked: root.expandTreeRequested()
                 }
 
                 Rectangle {

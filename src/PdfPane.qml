@@ -440,8 +440,7 @@ Rectangle {
             const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
             pdfList.contentY = root.clampSnap(pdfList.contentY + pixels, minY, maxY)
         } else {
-            const maxInfoY = Math.max(0, infoFlick.contentHeight - infoFlick.height)
-            infoFlick.contentY = Math.max(0, Math.min(maxInfoY, infoFlick.contentY + pixels))
+            detailsPane.scrollBy(pixels)
         }
     }
 
@@ -522,7 +521,7 @@ Rectangle {
             pdfSearchInput.focus = false
             pdfSearchInput.text = ""
             if (paperChanged)
-                infoFlick.contentY = 0
+                detailsPane.resetScroll()
         }
         function onPdfSearchHitReady(pageIndex, yRatio) {
             root.goToSearchHit(pageIndex, yRatio)
@@ -559,30 +558,16 @@ Rectangle {
                 spacing: 6
 
                 // Outline toggle button (shown here when OutlinePane is hidden)
-                Rectangle {
+                IconButton {
                     objectName: "expandOutlineButton"
                     visible: root.hasPdf && !root.outlineVisible
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: tocHover.hovered
-                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                        : "transparent"
-
-                    HoverHandler { id: tocHover }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "toc"
-                        iconSize: 15
-                        color: root.mutedColor
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.toggleOutlineRequested()
-                    }
+                    glyph: "toc"
+                    iconSize: 15
+                    muted: true
+                    mutedColor: root.mutedColor
+                    onClicked: root.toggleOutlineRequested()
                 }
 
                 // Editable logical page control with compact prev/next buttons: ‹ [ 5 ] / 13 ›
@@ -590,30 +575,18 @@ Rectangle {
                     visible: root.showingPdf && backend.pdfPageCount > 0
                     spacing: 3
 
-                    Rectangle {
+                    IconButton {
                         objectName: "prevPageButton"
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 24
-                        radius: Math.min(4, theme.radius)
-                        color: prevPageHover.hovered && root.currentPage > 0
-                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                            : "transparent"
-                        HoverHandler { id: prevPageHover }
-                        Glyph {
-                            anchors.centerIn: parent
-                            name: "chevron-left"
-                            iconSize: 13
-                            color: root.mutedColor
-                            opacity: root.currentPage > 0 ? 1.0 : 0.35
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: root.currentPage > 0
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.paneActivated()
-                                root.goToPage(root.currentPage - 1, false)
-                            }
+                        glyph: "chevron-left"
+                        iconSize: 13
+                        muted: true
+                        mutedColor: root.mutedColor
+                        enabled: root.currentPage > 0
+                        onClicked: {
+                            root.paneActivated()
+                            root.goToPage(root.currentPage - 1, false)
                         }
                     }
 
@@ -663,30 +636,18 @@ Rectangle {
                         color: root.mutedColor
                     }
 
-                    Rectangle {
+                    IconButton {
                         objectName: "nextPageButton"
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 24
-                        radius: Math.min(4, theme.radius)
-                        color: nextPageHover.hovered && root.currentPage + 1 < backend.pdfPageCount
-                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                            : "transparent"
-                        HoverHandler { id: nextPageHover }
-                        Glyph {
-                            anchors.centerIn: parent
-                            name: "chevron-right"
-                            iconSize: 13
-                            color: root.mutedColor
-                            opacity: root.currentPage + 1 < backend.pdfPageCount ? 1.0 : 0.35
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: root.currentPage + 1 < backend.pdfPageCount
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.paneActivated()
-                                root.goToPage(root.currentPage + 1, false)
-                            }
+                        glyph: "chevron-right"
+                        iconSize: 13
+                        muted: true
+                        mutedColor: root.mutedColor
+                        enabled: root.currentPage + 1 < backend.pdfPageCount
+                        onClicked: {
+                            root.paneActivated()
+                            root.goToPage(root.currentPage + 1, false)
                         }
                     }
                 }
@@ -745,58 +706,34 @@ Rectangle {
                 }
 
                 // Single-page vs continuous view toggle icon
-                Rectangle {
+                IconButton {
                     objectName: "viewModeButton"
                     visible: root.showingPdf && backend.pdfPageCount > 0
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: root.singlePageMode
-                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.18)
-                        : (modeHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent")
-                    HoverHandler { id: modeHover }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: root.singlePageMode ? "view-single" : "view-continuous"
-                        iconSize: 15
-                        color: root.singlePageMode ? theme.accent : theme.foreground
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.paneActivated()
-                            root.toggleSinglePageMode()
-                        }
+                    glyph: root.singlePageMode ? "view-single" : "view-continuous"
+                    iconSize: 15
+                    muted: false
+                    mutedColor: root.mutedColor
+                    toggled: root.singlePageMode
+                    onClicked: {
+                        root.paneActivated()
+                        root.toggleSinglePageMode()
                     }
                 }
 
                 // In-PDF search icon button
-                Rectangle {
+                IconButton {
                     objectName: "pdfSearchButton"
                     visible: root.showingPdf && backend.pdfPageCount > 0
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: root.pdfSearchOpen
-                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.18)
-                        : (pSearchHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent")
-                    HoverHandler { id: pSearchHover }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "search"
-                        iconSize: 14
-                        color: root.pdfSearchOpen ? theme.accent : theme.foreground
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.pdfSearchOpen ? root.closePdfSearch() : root.openPdfSearch()
-                    }
+                    glyph: "search"
+                    iconSize: 14
+                    muted: false
+                    mutedColor: root.mutedColor
+                    toggled: root.pdfSearchOpen
+                    onClicked: root.pdfSearchOpen ? root.closePdfSearch() : root.openPdfSearch()
                 }
 
                 // Multi-file switcher pill (shown when the paper has multiple attached files)
@@ -863,88 +800,23 @@ Rectangle {
 
                             Repeater {
                                 model: root.currentFiles
-                                delegate: Rectangle {
+                                delegate: FileRow {
                                     required property var modelData
-                                    readonly property bool isActivePdf: modelData.isPdf && modelData.path === backend.activeFilePath
+                                    fileData: modelData
+                                    dividerColor: root.dividerColor
+                                    mutedColor: root.mutedColor
+                                    bordered: false
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 30
-                                    radius: Math.min(4, theme.radius)
-                                    color: isActivePdf
-                                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
-                                        : (fileRowHover.hovered
-                                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                                            : "transparent")
-                                    HoverHandler { id: fileRowHover }
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 6
-                                        spacing: 6
-
-                                        Rectangle {
-                                            Layout.preferredWidth: extBadgeLabel.implicitWidth + 8
-                                            Layout.preferredHeight: 16
-                                            radius: Math.min(3, theme.radius)
-                                            color: modelData.isPdf
-                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
-                                                : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09)
-
-                                            Label {
-                                                id: extBadgeLabel
-                                                anchors.centerIn: parent
-                                                text: (modelData.ext || "file").toUpperCase()
-                                                font.pixelSize: 9
-                                                font.weight: Font.DemiBold
-                                                color: modelData.isPdf ? theme.accent : root.mutedColor
-                                            }
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: modelData.name || ""
-                                            font.pixelSize: 12
-                                            font.weight: isActivePdf ? Font.Medium : Font.Normal
-                                            color: isActivePdf ? theme.accent : theme.foreground
-                                            elide: Text.ElideMiddle
-                                        }
-
-                                        Rectangle {
-                                            Layout.preferredWidth: 22
-                                            Layout.preferredHeight: 22
-                                            radius: Math.min(3, theme.radius)
-                                            color: fileExtHover.hovered
-                                                ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
-                                                : "transparent"
-                                            HoverHandler { id: fileExtHover }
-                                            Glyph {
-                                                anchors.centerIn: parent
-                                                name: "external"
-                                                iconSize: 12
-                                                color: root.mutedColor
-                                            }
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: function(mouse) {
-                                                    mouse.accepted = true
-                                                    backend.openExternalFile(modelData.path)
-                                                    filesMenu.close()
-                                                }
-                                            }
-                                        }
+                                    onActivated: {
+                                        if (modelData.isPdf)
+                                            root.showInfo = false
+                                        backend.selectPaperFile(modelData.path)
+                                        filesMenu.close()
                                     }
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        anchors.rightMargin: 28
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            if (modelData.isPdf)
-                                                root.showInfo = false
-                                            backend.selectPaperFile(modelData.path)
-                                            filesMenu.close()
-                                        }
+                                    onOpenExternalRequested: {
+                                        backend.openExternalFile(modelData.path)
+                                        filesMenu.close()
                                     }
                                 }
                             }
@@ -953,29 +825,18 @@ Rectangle {
                 }
 
                 // Info / PDF toggle icon button
-                Rectangle {
+                IconButton {
                     objectName: "infoButton"
                     visible: root.hasPdf
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: root.showInfo
-                        ? theme.accent
-                        : (infoHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent")
-                    HoverHandler { id: infoHover }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "info"
-                        iconSize: 15
-                        color: root.showInfo ? theme.accentForeground : theme.foreground
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.showInfo = !root.showInfo
-                    }
+                    glyph: "info"
+                    iconSize: 15
+                    muted: false
+                    mutedColor: root.mutedColor
+                    toggled: root.showInfo
+                    solidActive: true
+                    onClicked: root.showInfo = !root.showInfo
                 }
 
                 // External open menu icon button
@@ -1507,34 +1368,34 @@ Rectangle {
                                 : "0")
                     }
 
-                    Rectangle {
+                    IconButton {
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 22
-                        radius: Math.min(4, theme.radius)
-                        color: prevHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent"
-                        HoverHandler { id: prevHover }
-                        Glyph { anchors.centerIn: parent; name: "chevron-up"; iconSize: 13; color: root.mutedColor }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.prevPdfSearchHit() }
+                        glyph: "chevron-up"
+                        iconSize: 13
+                        muted: true
+                        mutedColor: root.mutedColor
+                        onClicked: backend.prevPdfSearchHit()
                     }
 
-                    Rectangle {
+                    IconButton {
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 22
-                        radius: Math.min(4, theme.radius)
-                        color: nextHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent"
-                        HoverHandler { id: nextHover }
-                        Glyph { anchors.centerIn: parent; name: "chevron-down"; iconSize: 13; color: root.mutedColor }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.nextPdfSearchHit() }
+                        glyph: "chevron-down"
+                        iconSize: 13
+                        muted: true
+                        mutedColor: root.mutedColor
+                        onClicked: backend.nextPdfSearchHit()
                     }
 
-                    Rectangle {
+                    IconButton {
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 22
-                        radius: Math.min(4, theme.radius)
-                        color: closeSearchHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent"
-                        HoverHandler { id: closeSearchHover }
-                        Glyph { anchors.centerIn: parent; name: "close"; iconSize: 12; color: root.mutedColor }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.closePdfSearch() }
+                        glyph: "close"
+                        iconSize: 12
+                        muted: true
+                        mutedColor: root.mutedColor
+                        onClicked: root.closePdfSearch()
                     }
                 }
             }
@@ -1548,389 +1409,17 @@ Rectangle {
                 color: root.mutedColor
             }
 
-            // Metadata & Abstract card (when no PDF, PDF missing/error, or Info toggled)
-            Flickable {
-                id: infoFlick
-                objectName: "detailsView"
+            // Paper details card (when no PDF, PDF missing/error, or Info toggled)
+            PaperDetailsPane {
+                id: detailsPane
                 anchors.fill: parent
                 visible: root.hasPaper && !root.showingPdf
-                clip: true
-                contentWidth: width
-                contentHeight: detailsColumn.implicitHeight + 48
-                ScrollBar.vertical: SlimScrollBar {}
-
-                ColumnLayout {
-                    id: detailsColumn
-                    x: 24
-                    y: 22
-                    width: Math.max(200, infoFlick.width - 48)
-                    spacing: 14
-
-                    Rectangle {
-                        visible: !root.hasPdf || backend.pdfErrorCode !== ""
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: noticeLabel.implicitHeight + 14
-                        radius: Math.min(4, theme.radius)
-                        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05)
-                        border.width: 1
-                        border.color: root.dividerColor
-
-                        Label {
-                            id: noticeLabel
-                            anchors.fill: parent
-                            anchors.margins: 7
-                            font.pixelSize: 12
-                            color: root.mutedColor
-                            wrapMode: Text.Wrap
-                            text: backend.pdfErrorCode === "missing"
-                                ? qsTr("PDF file not found on disk")
-                                : (backend.pdfErrorCode === "open_failed" || backend.pdfErrorCode === "locked"
-                                    ? qsTr("Could not render this PDF")
-                                    : qsTr("No PDF attached to this entry"))
-                        }
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: backend.currentPaper.title || ""
-                        font.pixelSize: 18
-                        font.weight: Font.DemiBold
-                        color: theme.foreground
-                        wrapMode: Text.Wrap
-                    }
-
-                    Label {
-                        objectName: "detailsAuthorsLabel"
-                        Layout.fillWidth: true
-                        readonly property string formattedAuthors: backend.currentPaper
-                            ? backend.formatCurrentAuthors(translator.language)
-                            : ""
-                        visible: formattedAuthors !== ""
-                        text: formattedAuthors
-                        font.pixelSize: 13
-                        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.80)
-                        wrapMode: Text.Wrap
-                    }
-
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 2
-                        columnSpacing: 16
-                        rowSpacing: 6
-
-                        Label {
-                            visible: Boolean(backend.currentPaper.year)
-                            text: qsTr("Year")
-                            font.pixelSize: 12
-                            color: root.mutedColor
-                        }
-                        Label {
-                            visible: Boolean(backend.currentPaper.year)
-                            Layout.fillWidth: true
-                            text: backend.currentPaper.year || ""
-                            font.pixelSize: 12
-                            color: theme.foreground
-                        }
-
-                        Label {
-                            visible: Boolean(backend.currentPaper.venue)
-                            text: qsTr("Venue")
-                            font.pixelSize: 12
-                            color: root.mutedColor
-                        }
-                        Label {
-                            visible: Boolean(backend.currentPaper.venue)
-                            Layout.fillWidth: true
-                            text: backend.currentPaper.rawVenue || backend.currentPaper.venue || ""
-                            font.pixelSize: 12
-                            color: theme.foreground
-                            wrapMode: Text.Wrap
-                        }
-
-                        Label {
-                            visible: Boolean(backend.currentPaper.doi)
-                            Layout.alignment: Qt.AlignTop
-                            topPadding: 3
-                            text: "DOI"
-                            font.pixelSize: 12
-                            color: root.mutedColor
-                        }
-                        Item {
-                            visible: Boolean(backend.currentPaper.doi)
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(doiText.implicitHeight, 22)
-
-                            Label {
-                                id: doiText
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                width: Math.min(doiMetrics.advanceWidth + 2, Math.max(80, parent.width - 26))
-                                topPadding: 3
-                                text: backend.currentPaper.doi || ""
-                                font.pixelSize: 12
-                                color: theme.accent
-                                wrapMode: Text.WrapAnywhere
-                            }
-
-                            TextMetrics {
-                                id: doiMetrics
-                                font: doiText.font
-                                text: doiText.text
-                            }
-
-                            Rectangle {
-                                objectName: "copyDoiButton"
-                                anchors.left: doiText.right
-                                anchors.leftMargin: 4
-                                anchors.top: parent.top
-                                width: 22
-                                height: 22
-                                radius: Math.min(4, theme.radius)
-                                color: copyDoiHover.hovered
-                                    ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                                    : "transparent"
-                                HoverHandler { id: copyDoiHover }
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    name: "copy"
-                                    iconSize: 13
-                                    color: copyDoiHover.hovered ? theme.foreground : root.mutedColor
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        backend.copyToClipboard(backend.currentPaper.doi)
-                                        root.toastRequested(qsTr("Copied DOI"))
-                                    }
-                                }
-                            }
-                        }
-
-                        Label {
-                            visible: Boolean(backend.currentPaper.ref)
-                            Layout.alignment: Qt.AlignTop
-                            topPadding: 3
-                            text: qsTr("Citekey")
-                            font.pixelSize: 12
-                            color: root.mutedColor
-                        }
-                        Item {
-                            visible: Boolean(backend.currentPaper.ref)
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(refText.implicitHeight, 22)
-
-                            Label {
-                                id: refText
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                width: Math.min(refMetrics.advanceWidth + 2, Math.max(80, parent.width - 26))
-                                topPadding: 3
-                                text: backend.currentPaper.ref || ""
-                                font.pixelSize: 12
-                                color: theme.foreground
-                                wrapMode: Text.WrapAnywhere
-                            }
-
-                            TextMetrics {
-                                id: refMetrics
-                                font: refText.font
-                                text: refText.text
-                            }
-
-                            Rectangle {
-                                objectName: "copyCitekeyButton"
-                                anchors.left: refText.right
-                                anchors.leftMargin: 4
-                                anchors.top: parent.top
-                                width: 22
-                                height: 22
-                                radius: Math.min(4, theme.radius)
-                                color: copyRefHover.hovered
-                                    ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                                    : "transparent"
-                                HoverHandler { id: copyRefHover }
-
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    name: "copy"
-                                    iconSize: 13
-                                    color: copyRefHover.hovered ? theme.foreground : root.mutedColor
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        backend.copyToClipboard(backend.currentPaper.ref)
-                                        root.toastRequested(qsTr("Copied citekey"))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        visible: Boolean(backend.currentPaper.tags && backend.currentPaper.tags.length > 0)
-                        spacing: 6
-
-                        Repeater {
-                            model: backend.currentPaper.tags || []
-                            delegate: Rectangle {
-                                required property string modelData
-                                width: tagLabel.implicitWidth + 14
-                                height: 22
-                                radius: Math.min(4, theme.radius)
-                                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
-
-                                Label {
-                                    id: tagLabel
-                                    anchors.centerIn: parent
-                                    text: modelData
-                                    font.pixelSize: 11
-                                    color: theme.foreground
-                                }
-                            }
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: root.currentFiles.length > 0
-                        spacing: 6
-
-                        Label {
-                            text: qsTr("Files")
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            color: root.mutedColor
-                        }
-
-                        Repeater {
-                            model: root.currentFiles
-                            delegate: Rectangle {
-                                required property var modelData
-                                readonly property bool isActivePdf: modelData.isPdf && modelData.path === backend.activeFilePath
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 32
-                                radius: Math.min(4, theme.radius)
-                                color: isActivePdf
-                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
-                                    : (infoFileHover.hovered
-                                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
-                                        : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.035))
-                                border.width: 1
-                                border.color: isActivePdf
-                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
-                                    : root.dividerColor
-                                HoverHandler { id: infoFileHover }
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 6
-                                    spacing: 8
-
-                                    Rectangle {
-                                        Layout.preferredWidth: infoExtLabel.implicitWidth + 8
-                                        Layout.preferredHeight: 16
-                                        radius: Math.min(3, theme.radius)
-                                        color: modelData.isPdf
-                                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
-                                            : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09)
-
-                                        Label {
-                                            id: infoExtLabel
-                                            anchors.centerIn: parent
-                                            text: (modelData.ext || "file").toUpperCase()
-                                            font.pixelSize: 9
-                                            font.weight: Font.DemiBold
-                                            color: modelData.isPdf ? theme.accent : root.mutedColor
-                                        }
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.name || ""
-                                        font.pixelSize: 12
-                                        font.weight: isActivePdf ? Font.Medium : Font.Normal
-                                        color: isActivePdf ? theme.accent : theme.foreground
-                                        elide: Text.ElideMiddle
-                                    }
-
-                                    Rectangle {
-                                        Layout.preferredWidth: 22
-                                        Layout.preferredHeight: 22
-                                        radius: Math.min(3, theme.radius)
-                                        color: infoExtHover.hovered
-                                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
-                                            : "transparent"
-                                        HoverHandler { id: infoExtHover }
-                                        Glyph {
-                                            anchors.centerIn: parent
-                                            name: "external"
-                                            iconSize: 12
-                                            color: root.mutedColor
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: function(mouse) {
-                                                mouse.accepted = true
-                                                backend.openExternalFile(modelData.path)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    anchors.rightMargin: 28
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (modelData.isPdf)
-                                            root.showInfo = false
-                                        backend.selectPaperFile(modelData.path)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: Boolean(backend.currentPaper.abstractText)
-                        spacing: 6
-
-                        Label {
-                            text: qsTr("Abstract")
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            color: root.mutedColor
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: backend.currentPaper.abstractText || ""
-                            font.pixelSize: 13
-                            lineHeight: 1.45
-                            color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.88)
-                            wrapMode: Text.Wrap
-                        }
-                    }
-                }
+                dividerColor: root.dividerColor
+                mutedColor: root.mutedColor
+                onPdfFileSelected: root.showInfo = false
+                onToastRequested: function(message) { root.toastRequested(message) }
             }
 
-            WheelScrollArea {
-                target: infoFlick
-                visible: infoFlick.visible
-                pixelMultiplier: 2.2
-                notchStep: 200
-                allowHorizontal: true
-            }
 
             Label {
                 anchors.centerIn: parent
