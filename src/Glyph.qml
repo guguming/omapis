@@ -78,6 +78,9 @@ Item {
         case "external":
             return "<path d='M10.5 3.2H14.8V7.5M14.5 3.5L8.8 9.2' stroke='" + col + "' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/>"
                  + "<path d='M13.5 10.2V13.6C13.5 14.3 13 14.8 12.3 14.8H4.4C3.7 14.8 3.2 14.3 3.2 13.6V5.7C3.2 5 3.7 4.5 4.4 4.5H7.8' stroke='" + col + "' stroke-width='1.35' stroke-linecap='round'/>"
+        case "copy":
+            return "<rect x='6.5' y='6.5' width='8.3' height='8.3' rx='1.5' stroke='" + col + "' stroke-width='1.35'/>"
+                 + "<path d='M11.5 6.5V4.7C11.5 3.9 10.9 3.2 10 3.2H4.7C3.9 3.2 3.2 3.9 3.2 4.7V10C3.2 10.9 3.9 11.5 4.7 11.5H6.5' stroke='" + col + "' stroke-width='1.35' stroke-linecap='round'/>"
         case "sort-desc":
             return "<path d='M9 3.5V14.5M5.5 11L9 14.5L12.5 11' stroke='" + col + "' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/>"
         case "sort-asc":

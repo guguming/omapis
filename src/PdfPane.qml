@@ -1686,67 +1686,126 @@ Rectangle {
 
                         Label {
                             visible: Boolean(backend.currentPaper.doi)
+                            Layout.alignment: Qt.AlignTop
+                            topPadding: 3
                             text: "DOI"
                             font.pixelSize: 12
                             color: root.mutedColor
                         }
-                        Label {
+                        Item {
                             visible: Boolean(backend.currentPaper.doi)
                             Layout.fillWidth: true
-                            text: backend.currentPaper.doi || ""
-                            font.pixelSize: 12
-                            color: theme.accent
-                            wrapMode: Text.WrapAnywhere
+                            Layout.preferredHeight: Math.max(doiText.implicitHeight, 22)
+
+                            Label {
+                                id: doiText
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                width: Math.min(doiMetrics.advanceWidth + 2, Math.max(80, parent.width - 26))
+                                topPadding: 3
+                                text: backend.currentPaper.doi || ""
+                                font.pixelSize: 12
+                                color: theme.accent
+                                wrapMode: Text.WrapAnywhere
+                            }
+
+                            TextMetrics {
+                                id: doiMetrics
+                                font: doiText.font
+                                text: doiText.text
+                            }
+
+                            Rectangle {
+                                objectName: "copyDoiButton"
+                                anchors.left: doiText.right
+                                anchors.leftMargin: 4
+                                anchors.top: parent.top
+                                width: 22
+                                height: 22
+                                radius: Math.min(4, theme.radius)
+                                color: copyDoiHover.hovered
+                                    ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                                    : "transparent"
+                                HoverHandler { id: copyDoiHover }
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    name: "copy"
+                                    iconSize: 13
+                                    color: copyDoiHover.hovered ? theme.foreground : root.mutedColor
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        backend.copyToClipboard(backend.currentPaper.doi)
+                                        root.toastRequested(qsTr("Copied DOI"))
+                                    }
+                                }
+                            }
                         }
 
                         Label {
                             visible: Boolean(backend.currentPaper.ref)
+                            Layout.alignment: Qt.AlignTop
+                            topPadding: 3
                             text: qsTr("Citekey")
                             font.pixelSize: 12
                             color: root.mutedColor
                         }
-                        Label {
+                        Item {
                             visible: Boolean(backend.currentPaper.ref)
                             Layout.fillWidth: true
-                            text: backend.currentPaper.ref || ""
-                            font.pixelSize: 12
-                            color: theme.foreground
-                            wrapMode: Text.WrapAnywhere
-                        }
-                    }
+                            Layout.preferredHeight: Math.max(refText.implicitHeight, 22)
 
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Button {
-                            visible: Boolean(backend.currentPaper.ref)
-                            text: qsTr("Copy citekey")
-                            Material.roundedScale: theme.radius
-                            focusPolicy: Qt.NoFocus
-                            onClicked: {
-                                backend.copyToClipboard(backend.currentPaper.ref)
-                                root.toastRequested(qsTr("Copied citekey"))
+                            Label {
+                                id: refText
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                width: Math.min(refMetrics.advanceWidth + 2, Math.max(80, parent.width - 26))
+                                topPadding: 3
+                                text: backend.currentPaper.ref || ""
+                                font.pixelSize: 12
+                                color: theme.foreground
+                                wrapMode: Text.WrapAnywhere
                             }
-                        }
 
-                        Button {
-                            visible: Boolean(backend.currentPaper.doi)
-                            text: qsTr("Copy DOI")
-                            Material.roundedScale: theme.radius
-                            focusPolicy: Qt.NoFocus
-                            onClicked: {
-                                backend.copyToClipboard(backend.currentPaper.doi)
-                                root.toastRequested(qsTr("Copied DOI"))
+                            TextMetrics {
+                                id: refMetrics
+                                font: refText.font
+                                text: refText.text
                             }
-                        }
 
-                        Button {
-                            visible: Boolean(backend.currentPaper.docFolder)
-                            text: qsTr("Open folder")
-                            Material.roundedScale: theme.radius
-                            focusPolicy: Qt.NoFocus
-                            onClicked: backend.openPaperFolder()
+                            Rectangle {
+                                objectName: "copyCitekeyButton"
+                                anchors.left: refText.right
+                                anchors.leftMargin: 4
+                                anchors.top: parent.top
+                                width: 22
+                                height: 22
+                                radius: Math.min(4, theme.radius)
+                                color: copyRefHover.hovered
+                                    ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                                    : "transparent"
+                                HoverHandler { id: copyRefHover }
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    name: "copy"
+                                    iconSize: 13
+                                    color: copyRefHover.hovered ? theme.foreground : root.mutedColor
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        backend.copyToClipboard(backend.currentPaper.ref)
+                                        root.toastRequested(qsTr("Copied citekey"))
+                                    }
+                                }
+                            }
                         }
                     }
 
