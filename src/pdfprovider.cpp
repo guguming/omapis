@@ -1,4 +1,5 @@
 #include "pdfprovider.h"
+#include "textutil.h"
 
 #include <QColor>
 #include <QFileInfo>
@@ -11,11 +12,14 @@
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 
 constexpr qsizetype MaxCacheBytes = 64 * 1024 * 1024; // 64 MiB hard LRU budget
 constexpr size_t MaxPrefetchQueued = 3;
+constexpr size_t MaxTextPrefetchQueued = 4;
+constexpr int MaxTextLayouts = 64;
 constexpr int MinRenderWidth = 200;
 constexpr int MaxRenderWidth = 4096;
 constexpr int MaxSearchHits = 2000;
@@ -65,6 +69,44 @@ private:
     QImage m_image;
 };
 
+PdfTextSelection selectionFromPdf(const QPdfSelection &sel, const QSizeF &pts) {
+    PdfTextSelection out;
+    if (!sel.isValid())
+        return out;
+    out.text = sel.text();
+
+    QList<QPolygonF> polys = sel.bounds();
+    if (polys.isEmpty()) {
+        const QRectF bounding = sel.boundingRectangle();
+        if (bounding.width() > 0.0 && bounding.height() > 0.0)
+            polys.push_back(QPolygonF(bounding));
+    }
+
+    auto addRect = [&](const QRectF &r) {
+        const double x0 = std::clamp(r.x() / pts.width(), 0.0, 1.0);
+        const double y0 = std::clamp(r.y() / pts.height(), 0.0, 1.0);
+        const double x1 = std::clamp(r.right() / pts.width(), 0.0, 1.0);
+        const double y1 = std::clamp(r.bottom() / pts.height(), 0.0, 1.0);
+        if (x1 - x0 <= 0.0 || y1 - y0 <= 0.0)
+            return;
+        out.rects.push_back(QRectF(x0, y0, x1 - x0, y1 - y0));
+    };
+    for (const QPolygonF &poly : polys)
+        addRect(poly.boundingRect());
+    return out;
+}
+
+bool isWordCore(QChar ch) {
+    return ch.isLetterOrNumber() && !isCjkChar(ch);
+}
+
+bool isWordJoiner(QChar ch) {
+    return ch == QLatin1Char('-')
+        || ch == QLatin1Char('\'')
+        || ch == QChar(0x2019)
+        || ch == QLatin1Char('_');
+}
+
 } // namespace
 
 PdfStore::PdfStore() {
@@ -85,6 +127,7 @@ PdfStore::~PdfStore() {
         }
         m_visibleStack.clear();
         m_prefetchQueue.clear();
+        m_textQueue.clear();
         m_pendingVisible.store(0, std::memory_order_relaxed);
     }
     m_queueCv.wakeAll();
@@ -97,6 +140,8 @@ int PdfStore::bumpRevision() {
     {
         QMutexLocker lock(&m_mutex);
         rev = ++m_revision;
+        m_textLayouts.clear();
+        m_textLayoutOrder.clear();
     }
     // Immediately flush any queued renders from previous documents.
     std::vector<std::function<void(QImage)>> staleCallbacks;
@@ -107,7 +152,9 @@ int PdfStore::bumpRevision() {
                 staleCallbacks.push_back(std::move(job.onDone));
         }
         m_visibleStack.clear();
+        m_textQueue.clear();
         m_prefetchQueue.clear();
+        m_textLayoutsReady.clear();
         m_pendingVisible.store(0, std::memory_order_relaxed);
     }
     for (auto &cb : staleCallbacks)
@@ -213,6 +260,12 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
         m_defaultRatio = meta.defaultPageRatio;
         m_pageSizes.clear();
         m_pageLabels.clear();
+        m_textLayouts.clear();
+        m_textLayoutOrder.clear();
+        {
+            QMutexLocker qlock(&m_queueMutex);
+            m_textLayoutsReady.clear();
+        }
         if (count > 0)
             m_pageSizes.insert(0, firstSize);
         clearCacheLocked();
@@ -232,6 +285,12 @@ void PdfStore::clearDocument(int revision) {
         m_defaultRatio = 1.414;
         m_pageSizes.clear();
         m_pageLabels.clear();
+        m_textLayouts.clear();
+        m_textLayoutOrder.clear();
+        {
+            QMutexLocker qlock(&m_queueMutex);
+            m_textLayoutsReady.clear();
+        }
         clearCacheLocked();
     }
     oldDoc.reset();
@@ -344,9 +403,31 @@ QImage PdfStore::renderPage(int revision, int pageIndex, int targetWidth) {
     return rendered;
 }
 
+void PdfStore::enqueueTextLayout(int revision, int pageIndex) {
+    if (revision <= 0 || pageIndex < 0)
+        return;
+    {
+        QMutexLocker qlock(&m_queueMutex);
+        if (m_stopping)
+            return;
+        if (m_textLayoutsReady.contains(pageIndex))
+            return;
+        for (const auto &entry : m_textQueue) {
+            if (entry.first == revision && entry.second == pageIndex)
+                return;
+        }
+        while (m_textQueue.size() >= MaxTextPrefetchQueued)
+            m_textQueue.pop_front();
+        m_textQueue.emplace_back(revision, pageIndex);
+    }
+    m_queueCv.wakeOne();
+}
+
 void PdfStore::enqueueVisibleRender(int revision, int pageIndex, int targetWidth,
                                     std::shared_ptr<std::atomic_bool> cancelled,
                                     std::function<void(QImage)> onDone) {
+    enqueueTextLayout(revision, pageIndex);
+
     // Fast path: cache hit returns immediately without touching the worker queue.
     {
         const int width = std::clamp(targetWidth, MinRenderWidth, MaxRenderWidth);
@@ -383,6 +464,7 @@ void PdfStore::enqueueVisibleRender(int revision, int pageIndex, int targetWidth
 void PdfStore::enqueuePrefetch(int revision, int pageIndex, int targetWidth) {
     if (revision <= 0 || pageIndex < 0 || targetWidth <= 0)
         return;
+    enqueueTextLayout(revision, pageIndex);
     if (isCached(revision, pageIndex, targetWidth))
         return;
 
@@ -403,10 +485,14 @@ void PdfStore::workerLoop() {
     while (true) {
         RenderJob job;
         bool isVisible = false;
+        int textRevision = 0;
+        int textPage = -1;
         {
             QMutexLocker qlock(&m_queueMutex);
-            while (!m_stopping && m_visibleStack.empty() && m_prefetchQueue.empty())
+            while (!m_stopping && m_visibleStack.empty() && m_prefetchQueue.empty()
+                   && m_textQueue.empty()) {
                 m_queueCv.wait(&m_queueMutex);
+            }
             if (m_stopping)
                 break;
 
@@ -416,11 +502,23 @@ void PdfStore::workerLoop() {
                 m_visibleStack.pop_back();
                 m_pendingVisible.store(static_cast<int>(m_visibleStack.size()), std::memory_order_relaxed);
                 isVisible = true;
-            } else {
+            } else if (!m_prefetchQueue.empty()) {
                 // Priority 2: Idle neighbor prefetch (only when visible stack is empty).
                 job = std::move(m_prefetchQueue.front());
                 m_prefetchQueue.pop_front();
+            } else {
+                // Priority 3: Idle text layout prefetch (keeps first selection off getAllText).
+                textRevision = m_textQueue.front().first;
+                textPage = m_textQueue.front().second;
+                m_textQueue.pop_front();
             }
+        }
+
+        if (textPage >= 0) {
+            QMutexLocker lock(&m_mutex);
+            if (textRevision == m_revision && m_doc)
+                textLayoutLocked(textPage);
+            continue;
         }
 
         const bool skip = (job.cancelled && job.cancelled->load(std::memory_order_relaxed))
@@ -432,6 +530,289 @@ void PdfStore::workerLoop() {
         if (isVisible && job.onDone)
             job.onDone(std::move(result));
     }
+}
+
+const PdfStore::PageTextLayout &PdfStore::textLayoutLocked(int pageIndex) {
+    auto it = m_textLayouts.constFind(pageIndex);
+    if (it != m_textLayouts.constEnd()) {
+        m_textLayoutOrder.removeAll(pageIndex);
+        m_textLayoutOrder.append(pageIndex);
+        return *it;
+    }
+
+    PageTextLayout layout;
+    if (m_doc && pageIndex >= 0 && pageIndex < m_pageCount) {
+        const QSizeF pts = pagePointSizeLocked(pageIndex);
+        const QPdfSelection all = m_doc->getAllText(pageIndex);
+        layout.text = all.text();
+        const QList<QPolygonF> bounds = all.bounds();
+
+        QVector<QPair<int, int>> ranges;
+        int lineStart = 0;
+        for (int i = 0; i < layout.text.size(); ++i) {
+            if (layout.text.at(i) != QLatin1Char('\n'))
+                continue;
+            int lineEnd = i;
+            if (lineEnd > lineStart && layout.text.at(lineEnd - 1) == QLatin1Char('\r'))
+                --lineEnd;
+            ranges.push_back({lineStart, lineEnd});
+            lineStart = i + 1;
+        }
+        if (lineStart < layout.text.size() || ranges.isEmpty())
+            ranges.push_back({lineStart, layout.text.size()});
+
+        auto normalizedRect = [&](const QPolygonF &poly) {
+            const QRectF r = poly.boundingRect();
+            const double x0 = std::clamp(r.x() / pts.width(), 0.0, 1.0);
+            const double y0 = std::clamp(r.y() / pts.height(), 0.0, 1.0);
+            const double x1 = std::clamp(r.right() / pts.width(), 0.0, 1.0);
+            const double y1 = std::clamp(r.bottom() / pts.height(), 0.0, 1.0);
+            return QRectF(x0, y0, std::max(0.0, x1 - x0), std::max(0.0, y1 - y0));
+        };
+
+        for (int i = 0; i < ranges.size(); ++i) {
+            TextLine line;
+            line.start = ranges[i].first;
+            line.end = ranges[i].second;
+            if (bounds.size() == ranges.size()) {
+                line.rect = normalizedRect(bounds.at(i));
+            } else if (!bounds.isEmpty()) {
+                // Bounds and newline-split lines can disagree on unusual PDFs
+                // (multi-column, rotated text, merged fragments). Map proportionally
+                // instead of reusing the last bounds rect for every remaining line;
+                // point-based PDFium selection remains exact in this fallback case.
+                const int boundIndex = std::clamp(
+                    static_cast<int>(i * bounds.size() / ranges.size()),
+                    0, static_cast<int>(bounds.size()) - 1);
+                line.rect = normalizedRect(bounds.at(boundIndex));
+            }
+            layout.lines.push_back(line);
+        }
+    }
+    while (m_textLayoutOrder.size() >= MaxTextLayouts) {
+        const int victim = m_textLayoutOrder.takeFirst();
+        m_textLayouts.remove(victim);
+        QMutexLocker qlock(&m_queueMutex);
+        m_textLayoutsReady.remove(victim);
+    }
+    PageTextLayout &stored = *m_textLayouts.insert(pageIndex, layout);
+    m_textLayoutOrder.append(pageIndex);
+    {
+        QMutexLocker qlock(&m_queueMutex);
+        m_textLayoutsReady.insert(pageIndex);
+    }
+    return stored;
+}
+
+int PdfStore::charIndexAtLocked(const PageTextLayout &layout, QPointF point) const {
+    if (layout.lines.isEmpty())
+        return -1;
+
+    const TextLine *best = nullptr;
+    double bestDist = std::numeric_limits<double>::max();
+    for (const TextLine &line : layout.lines) {
+        const QRectF &r = line.rect;
+        double dy = 0.0;
+        if (point.y() < r.top())
+            dy = r.top() - point.y();
+        else if (point.y() > r.bottom())
+            dy = point.y() - r.bottom();
+        double dx = 0.0;
+        if (point.x() < r.left())
+            dx = r.left() - point.x();
+        else if (point.x() > r.right())
+            dx = point.x() - r.right();
+        const double dist = dy * 100.0 + dx;
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = &line;
+        }
+    }
+    if (!best)
+        return -1;
+
+    // Reject clicks well outside the text band (blank margins/footer area).
+    const QRectF &bestRect = best->rect;
+    const double verticalGap = point.y() < bestRect.top()
+        ? bestRect.top() - point.y()
+        : (point.y() > bestRect.bottom() ? point.y() - bestRect.bottom() : 0.0);
+    if (verticalGap > std::max(bestRect.height() * 1.5, 0.02))
+        return -1;
+
+    const int len = best->end - best->start;
+    if (len <= 0)
+        return best->start;
+    const double width = bestRect.width();
+    const double t = width > 1e-9 ? (point.x() - bestRect.left()) / width : 0.0;
+    int offset = static_cast<int>(std::floor(t * len));
+    offset = std::clamp(offset, 0, len - 1);
+    return best->start + offset;
+}
+
+PdfTextSelection PdfStore::selectionForRangeLocked(int revision, int pageIndex, int start, int end) {
+    PdfTextSelection out;
+    if (revision != m_revision || !m_doc || pageIndex < 0 || pageIndex >= m_pageCount)
+        return out;
+    const PageTextLayout &layout = textLayoutLocked(pageIndex);
+    const int len = layout.text.size();
+    if (len <= 0)
+        return out;
+    start = std::clamp(start, 0, len - 1);
+    end = std::clamp(end, 0, len - 1);
+    if (start > end)
+        std::swap(start, end);
+
+    const QPdfSelection sel = m_doc->getSelectionAtIndex(pageIndex, start, end - start + 1);
+    return selectionFromPdf(sel, pagePointSizeLocked(pageIndex));
+}
+
+QPair<int, int> PdfStore::wordRangeInText(const QString &lineText, int index) {
+    const int len = lineText.size();
+    if (len <= 0)
+        return {-1, -1};
+    if (index < 0 || index >= len)
+        return {-1, -1};
+
+    int local = index;
+    const QChar clicked = lineText.at(local);
+
+    // Double-clicking a CJK character selects that character alone; there is no
+    // dictionary-based word segmentation available, and selecting the rest of
+    // an unspaced line would be far too broad.
+    if (isCjkChar(clicked))
+        return {local, local};
+
+    auto coreAt = [&](int i) {
+        return i >= 0 && i < len && isWordCore(lineText.at(i));
+    };
+    auto joinerAt = [&](int i) {
+        return i >= 0 && i < len && isWordJoiner(lineText.at(i));
+    };
+
+    if (clicked.isSpace()) {
+        // Clicking whitespace snaps to the nearest non-space character on the line.
+        int right = local;
+        while (right < len && lineText.at(right).isSpace())
+            ++right;
+        int left = local;
+        while (left >= 0 && lineText.at(left).isSpace())
+            --left;
+        if (right < len && (left < 0 || (right - local) <= (local - left)))
+            local = right;
+        else if (left >= 0)
+            local = left;
+        else
+            return {-1, -1};
+        if (isCjkChar(lineText.at(local)))
+            return {local, local};
+    }
+
+    if (!coreAt(local) && !joinerAt(local)) {
+        // Standalone punctuation: select just that punctuation mark.
+        return {local, local};
+    }
+    if (joinerAt(local) && !coreAt(local - 1) && !coreAt(local + 1)) {
+        return {local, local};
+    }
+
+    int wordStart = local;
+    int wordEnd = local;
+    while (wordStart > 0 && (coreAt(wordStart - 1) || joinerAt(wordStart - 1)))
+        --wordStart;
+    while (wordEnd + 1 < len && (coreAt(wordEnd + 1) || joinerAt(wordEnd + 1)))
+        ++wordEnd;
+    // Trim leading/trailing joiners so punctuation like a leading '-' is not glued on.
+    while (wordStart <= wordEnd && !coreAt(wordStart))
+        ++wordStart;
+    while (wordEnd >= wordStart && !coreAt(wordEnd))
+        --wordEnd;
+    if (wordStart > wordEnd)
+        return {local, local};
+    return {wordStart, wordEnd};
+}
+
+PdfTextSelection PdfStore::selectionBetween(int revision, int pageIndex,
+                                            QPointF startNorm, QPointF endNorm) {
+    QMutexLocker lock(&m_mutex);
+    if (revision != m_revision || !m_doc || pageIndex < 0 || pageIndex >= m_pageCount)
+        return {};
+
+    // PDFium's point-based selection hits the real character boxes, so it stays
+    // accurate for proportional fonts, justified lines, ligatures and multi-column
+    // layouts where linear interpolation over a line rect would pick the wrong char.
+    const QSizeF pts = pagePointSizeLocked(pageIndex);
+    const QPointF startPt(std::clamp(startNorm.x(), 0.0, 1.0) * pts.width(),
+                          std::clamp(startNorm.y(), 0.0, 1.0) * pts.height());
+    const QPointF endPt(std::clamp(endNorm.x(), 0.0, 1.0) * pts.width(),
+                        std::clamp(endNorm.y(), 0.0, 1.0) * pts.height());
+    const QPdfSelection direct = m_doc->getSelection(pageIndex, startPt, endPt);
+    if (direct.isValid() && !direct.text().trimmed().isEmpty())
+        return selectionFromPdf(direct, pts);
+
+    // Fallback for endpoints outside the text band (e.g. dragging past a margin).
+    const PageTextLayout &layout = textLayoutLocked(pageIndex);
+    if (layout.text.trimmed().isEmpty())
+        return {};
+    const int a = charIndexAtLocked(layout, startNorm);
+    const int b = charIndexAtLocked(layout, endNorm);
+    if (a < 0 || b < 0)
+        return {};
+    return selectionForRangeLocked(revision, pageIndex, std::min(a, b), std::max(a, b));
+}
+
+PdfTextSelection PdfStore::wordAt(int revision, int pageIndex, QPointF pointNorm) {
+    QMutexLocker lock(&m_mutex);
+    if (revision != m_revision || !m_doc || pageIndex < 0 || pageIndex >= m_pageCount)
+        return {};
+    const PageTextLayout &layout = textLayoutLocked(pageIndex);
+    const int len = layout.text.size();
+    if (len <= 0)
+        return {};
+    int idx = charIndexAtLocked(layout, pointNorm);
+    if (idx < 0)
+        return {};
+
+    const TextLine *line = nullptr;
+    for (const TextLine &candidate : layout.lines) {
+        if (idx >= candidate.start && idx <= candidate.end) {
+            line = &candidate;
+            break;
+        }
+    }
+    if (!line || line->end <= line->start)
+        return {};
+    const QString lineText = layout.text.mid(line->start, line->end - line->start);
+    const int lineLength = lineText.size();
+    if (lineLength <= 0)
+        return {};
+    int local = std::clamp(idx - line->start, 0, lineLength - 1);
+
+    // Refine the approximate line interpolation with PDFium's exact character index
+    // when the click is inside the line bounds.
+    if (!line->rect.isEmpty()) {
+        const QSizeF pts = pagePointSizeLocked(pageIndex);
+        const double clickY = std::clamp(pointNorm.y(), 0.0, 1.0) * pts.height();
+        const double lineLeft = line->rect.left() * pts.width();
+        const double clickX = std::clamp(pointNorm.x(), 0.0, 1.0) * pts.width();
+        if (clickX >= lineLeft) {
+            const QPdfSelection prefix = m_doc->getSelection(
+                pageIndex, QPointF(lineLeft, clickY), QPointF(clickX, clickY));
+            if (prefix.isValid()) {
+                const int endIndex = prefix.endIndex();
+                const int startIndex = prefix.startIndex();
+                if (startIndex >= line->start && endIndex <= line->end && endIndex > startIndex) {
+                    const int exactLocal = std::clamp(endIndex - 1 - line->start, 0, lineLength - 1);
+                    local = exactLocal;
+                }
+            }
+        }
+    }
+
+    const QPair<int, int> range = wordRangeInText(lineText, local);
+    if (range.first < 0)
+        return {};
+    return selectionForRangeLocked(revision, pageIndex,
+                                   line->start + range.first, line->start + range.second);
 }
 
 QVector<PdfSearchHit> PdfStore::searchDocument(int revision, const QString &query,

@@ -116,6 +116,12 @@ public:
     Q_INVOKABLE void prefetchPdfPage(int pageIndex, int targetWidth);
     Q_INVOKABLE void releasePdfCache();
 
+    // PDF text selection (normalized [0..1] page coordinates) and agent-friendly copy.
+    Q_INVOKABLE QVariantMap pdfSelectionBetween(int pageIndex, double startX, double startY,
+                                                double endX, double endY) const;
+    Q_INVOKABLE QVariantMap pdfWordAt(int pageIndex, double x, double y) const;
+    Q_INVOKABLE void copyPdfSelection(const QString &text, int pageIndex) const;
+
     // Lightweight per-paper and global reading state persistence.
     Q_INVOKABLE void setSinglePageMode(bool singlePage);
     Q_INVOKABLE QVariantMap paperReadingState(const QString &papisId) const;

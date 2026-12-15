@@ -574,6 +574,77 @@ void Backend::releasePdfCache() {
     m_pdfStore->clearRenderCache();
 }
 
+QVariantMap Backend::pdfSelectionBetween(int pageIndex, double startX, double startY,
+                                         double endX, double endY) const {
+    QVariantMap result;
+    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount) {
+        result.insert(QStringLiteral("text"), QString());
+        result.insert(QStringLiteral("rects"), QVariantList());
+        return result;
+    }
+    const PdfTextSelection sel = m_pdfStore->selectionBetween(
+        m_pdfRevision, pageIndex, QPointF(startX, startY), QPointF(endX, endY));
+    QVariantList rects;
+    rects.reserve(sel.rects.size());
+    for (const QRectF &r : sel.rects) {
+        rects.push_back(QVariantMap{
+            {QStringLiteral("x"), r.x()},
+            {QStringLiteral("y"), r.y()},
+            {QStringLiteral("w"), r.width()},
+            {QStringLiteral("h"), r.height()}
+        });
+    }
+    result.insert(QStringLiteral("text"), sel.text);
+    result.insert(QStringLiteral("rects"), rects);
+    return result;
+}
+
+QVariantMap Backend::pdfWordAt(int pageIndex, double x, double y) const {
+    QVariantMap result;
+    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount) {
+        result.insert(QStringLiteral("text"), QString());
+        result.insert(QStringLiteral("rects"), QVariantList());
+        return result;
+    }
+    const PdfTextSelection sel = m_pdfStore->wordAt(m_pdfRevision, pageIndex, QPointF(x, y));
+    QVariantList rects;
+    rects.reserve(sel.rects.size());
+    for (const QRectF &r : sel.rects) {
+        rects.push_back(QVariantMap{
+            {QStringLiteral("x"), r.x()},
+            {QStringLiteral("y"), r.y()},
+            {QStringLiteral("w"), r.width()},
+            {QStringLiteral("h"), r.height()}
+        });
+    }
+    result.insert(QStringLiteral("text"), sel.text);
+    result.insert(QStringLiteral("rects"), rects);
+    return result;
+}
+
+void Backend::copyPdfSelection(const QString &text, int pageIndex) const {
+    QString body = text;
+    body.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    body.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    body = body.trimmed();
+    if (body.isEmpty())
+        return;
+
+    const QString path = currentAbsolutePath();
+    const QString physical = QString::number(pageIndex + 1);
+    const QString label = pdfPageLabel(pageIndex);
+    const QString pageText = label.isEmpty() ? physical : label;
+
+    QString header;
+    if (!path.isEmpty())
+        header += QStringLiteral("File: ") + path + QLatin1Char('\n');
+    header += QStringLiteral("Page: ") + pageText;
+    if (pageText != physical)
+        header += QStringLiteral(" (") + physical + QLatin1Char(')');
+
+    copyToClipboard(header + QStringLiteral("\n\n") + body);
+}
+
 void Backend::searchPdf(const QString &query) {
     const QString trimmed = query.trimmed();
     if (m_pdfSearchCancel)

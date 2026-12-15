@@ -4,7 +4,11 @@
 #include <QImage>
 #include <QList>
 #include <QMutex>
+#include <QPair>
+#include <QPointF>
 #include <QQuickAsyncImageProvider>
+#include <QRectF>
+#include <QSet>
 #include <QSizeF>
 #include <QString>
 #include <QStringList>
@@ -30,6 +34,11 @@ struct PdfSearchHit {
     double y = 0.0;
     double w = 0.0;
     double h = 0.0;
+};
+
+struct PdfTextSelection {
+    QString text;
+    QVector<QRectF> rects; // normalized [0..1] page-space rectangles per line
 };
 
 struct PdfDocumentMeta {
@@ -89,6 +98,15 @@ public:
     QVector<PdfSearchHit> searchDocument(int revision, const QString &query,
                                          const std::atomic_bool &cancelled);
 
+    // Text selection over a rendered page using normalized [0..1] page coordinates.
+    PdfTextSelection selectionBetween(int revision, int pageIndex,
+                                      QPointF startNorm, QPointF endNorm);
+    PdfTextSelection wordAt(int revision, int pageIndex, QPointF pointNorm);
+
+    // Expands the character at `index` in a single line of text to a word range
+    // `[start, end]` (inclusive). Exposed for unit testing of punctuation/CJK rules.
+    static QPair<int, int> wordRangeInText(const QString &lineText, int index);
+
 private:
     struct CacheKey {
         int revision = 0;
@@ -113,10 +131,27 @@ private:
         std::function<void(QImage)> onDone;
     };
 
+    struct TextLine {
+        int start = 0; // character index range [start, end) in page text (no line break)
+        int end = 0;
+        QRectF rect;   // normalized [0..1] page-space line bounds
+    };
+
+    struct PageTextLayout {
+        QString text;
+        QVector<TextLine> lines;
+    };
+
+    const PageTextLayout &textLayoutLocked(int pageIndex);
+    int charIndexAtLocked(const PageTextLayout &layout, QPointF pointNorm) const;
+    PdfTextSelection selectionForRangeLocked(int revision, int pageIndex,
+                                             int start, int end);
+
     void workerLoop();
     void clearCacheLocked();
     void insertCacheLocked(const CacheKey &key, const QImage &image);
     QSizeF pagePointSizeLocked(int pageIndex);
+    void enqueueTextLayout(int revision, int pageIndex);
 
     mutable QMutex m_mutex;
     int m_revision = 0;
@@ -125,6 +160,9 @@ private:
     double m_defaultRatio = 1.414;
     QHash<int, QSizeF> m_pageSizes;   // lazily populated on demand
     QHash<int, QString> m_pageLabels; // lazily populated on demand
+    QHash<int, PageTextLayout> m_textLayouts; // lazily populated for selection
+    QList<int> m_textLayoutOrder;             // LRU order (oldest first)
+    QSet<int> m_textLayoutsReady;             // guarded by m_queueMutex, avoids duplicate prefetch
 
     QList<CacheEntry> m_cache; // MRU at back; capped by MaxCacheBytes (64 MiB).
     qsizetype m_cacheBytes = 0;
@@ -135,6 +173,7 @@ private:
     bool m_stopping = false;
     std::vector<RenderJob> m_visibleStack;
     std::deque<RenderJob> m_prefetchQueue;
+    std::deque<std::pair<int, int>> m_textQueue; // (revision, pageIndex) low-priority text layout prefetch
     std::atomic<int> m_pendingVisible{0};
     std::unique_ptr<QThread> m_workerThread;
 };

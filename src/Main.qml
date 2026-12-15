@@ -83,6 +83,7 @@ ApplicationWindow {
     Shortcut { sequence: "F"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf; onActivated: pdfPane.openPdfSearch() }
     Shortcut { sequence: "N"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf && backend.pdfSearchCount > 0; onActivated: backend.nextPdfSearchHit() }
     Shortcut { sequence: "Shift+N"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf && backend.pdfSearchCount > 0; onActivated: backend.prevPdfSearchHit() }
+    Shortcut { sequence: "Ctrl+C"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf && pdfPane.hasSelection; onActivated: pdfPane.copyPdfSelection() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: { backend.reload(); win.showToast(qsTr("Reloaded")) } }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.setIncludeSubfolders(!backend.includeSubfolders) }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: backend.toggleCurrentPin() }
@@ -175,10 +176,11 @@ ApplicationWindow {
     Shortcut { sequence: "PgUp"; enabled: !win.typing && win.showPreview; onActivated: pdfPane.scrollPage(-1) }
     Shortcut {
         sequence: "Escape"
-        enabled: !docListPane.searchFocused && !pdfPane.inputFocused && !help.opened && (pdfPane.pdfSearchOpen || pdfPane.showInfo)
+        enabled: !docListPane.searchFocused && !pdfPane.inputFocused && !help.opened && (pdfPane.pdfSearchOpen || pdfPane.showInfo || pdfPane.hasSelection)
         onActivated: {
             if (pdfPane.pdfSearchOpen) pdfPane.closePdfSearch()
             else if (pdfPane.showInfo) pdfPane.showInfo = false
+            else if (pdfPane.hasSelection) pdfPane.clearPdfSelection()
         }
     }
 
@@ -310,6 +312,7 @@ ApplicationWindow {
                     { keys: "/", action: qsTr("Search papers") },
                     { keys: "f", action: qsTr("Find in PDF") },
                     { keys: "n / N", action: qsTr("Next / previous PDF match") },
+                    { keys: "drag / Ctrl+C", action: qsTr("Select PDF text and copy with path + page") },
                     { keys: "p", action: qsTr("Pin or unpin paper") },
                     { keys: "s", action: qsTr("Toggle subfolders") },
                     { keys: "t", action: qsTr("Toggle PDF outline") },

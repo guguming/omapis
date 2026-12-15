@@ -1,5 +1,7 @@
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -10,6 +12,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <atomic>
@@ -20,6 +23,7 @@
 #include "papisdb.h"
 #include "pdfprovider.h"
 #include "theme.h"
+#include "textutil.h"
 #include "translator.h"
 
 namespace {
@@ -62,6 +66,29 @@ bool writeMinimalPdf(const QString &path, int pageCount = 1) {
     }
     addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
 
+    const qsizetype xrefPos = pdf.size();
+    pdf += "xref\n0 " + QByteArray::number(offsets.size() + 1) + "\n";
+    pdf += "0000000000 65535 f \n";
+    for (qsizetype off : offsets)
+        pdf += QByteArray::number(off).rightJustified(10, '0') + " 00000 n \n";
+    pdf += "trailer << /Size " + QByteArray::number(offsets.size() + 1) + " /Root 1 0 R >>\n";
+    pdf += "startxref\n" + QByteArray::number(xrefPos) + "\n%%EOF\n";
+    return write(path, pdf);
+}
+
+// Writes a valid single-page PDF whose content stream is supplied verbatim.
+bool writePdfStream(const QString &path, const QByteArray &stream) {
+    QByteArray pdf = "%PDF-1.4\n";
+    QList<qsizetype> offsets;
+    auto addObj = [&](const QByteArray &body) {
+        offsets << pdf.size();
+        pdf += QByteArray::number(offsets.size()) + " 0 obj\n" + body + "\nendobj\n";
+    };
+    addObj("<< /Type /Catalog /Pages 2 0 R >>");
+    addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
+    addObj("<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream");
+    addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     const qsizetype xrefPos = pdf.size();
     pdf += "xref\n0 " + QByteArray::number(offsets.size() + 1) + "\n";
     pdf += "0000000000 65535 f \n";
@@ -409,6 +436,92 @@ private slots:
         QCOMPARE(hits.size(), 3);
         QCOMPARE(hits[0].pageIndex, 0);
         QVERIFY(hits[0].w > 0.0 && hits[0].h > 0.0);
+
+        // Text selection and word hit-testing in normalized page coordinates.
+        const PdfTextSelection sel = store.selectionBetween(
+            rev, 0, QPointF(0.12, 0.085), QPointF(0.45, 0.085));
+        QVERIFY2(sel.text.contains(QStringLiteral("Aerostatic")), qPrintable(sel.text));
+        QVERIFY(!sel.rects.isEmpty());
+        for (const QRectF &r : sel.rects) {
+            QVERIFY(r.x() >= 0.0 && r.y() >= 0.0 && r.right() <= 1.0001 && r.bottom() <= 1.0001);
+            QVERIFY(r.width() >= 0.0 && r.height() > 0.0);
+        }
+        const PdfTextSelection word = store.wordAt(rev, 0, QPointF(0.16, 0.085));
+        QCOMPARE(word.text.trimmed(), QStringLiteral("Aerostatic"));
+        QVERIFY(!word.rects.isEmpty());
+        // A click outside the text area returns no selection rather than crashing.
+        const PdfTextSelection outside = store.selectionBetween(
+            rev, 0, QPointF(0.9, 0.95), QPointF(0.95, 0.95));
+        QVERIFY(outside.text.trimmed().isEmpty());
+    }
+
+    void pdfSelectionWordsAndLines() {
+        QTemporaryDir dir;
+        const QString pdfPath = dir.filePath("words.pdf");
+        QVERIFY(writePdfStream(pdfPath,
+            "BT /F1 14 Tf 72 720 Td (Hello, world! foo-bar don't stop.) Tj ET\n"
+            "BT /F1 14 Tf 72 690 Td (Second proportional line here) Tj ET\n"
+            "BT /F1 12 Tf 72 650 Td (Left column alpha) Tj ET\n"
+            "BT /F1 12 Tf 330 650 Td (Right column beta) Tj ET\n"));
+
+        PdfStore store;
+        const int rev = store.bumpRevision();
+        const PdfDocumentMeta meta = store.loadDocument(rev, pdfPath);
+        QVERIFY2(meta.error.isEmpty(), qPrintable(meta.error));
+
+        // Multi-line point-based selection must keep both lines in reading order.
+        const PdfTextSelection multi = store.selectionBetween(
+            rev, 0, QPointF(0.105, 0.085), QPointF(0.62, 0.124));
+        QVERIFY2(multi.text.contains(QStringLiteral("Hello")), qPrintable(multi.text));
+        QVERIFY2(multi.text.contains(QStringLiteral("world")), qPrintable(multi.text));
+        QVERIFY2(multi.text.contains(QStringLiteral("Second")), qPrintable(multi.text));
+        QVERIFY(multi.rects.size() >= 2);
+
+        // A point-based selection inside the right column must not pull in the
+        // left column on the same baseline.
+        const PdfTextSelection rightCol = store.selectionBetween(
+            rev, 0, QPointF(0.55, 0.176), QPointF(0.66, 0.176));
+        QVERIFY2(rightCol.text.contains(QStringLiteral("Right")), qPrintable(rightCol.text));
+        QVERIFY2(!rightCol.text.contains(QStringLiteral("Left")), qPrintable(rightCol.text));
+
+        // Scan the first line to verify word boundaries, including hyphen/apostrophe
+        // and punctuation trimming, through PDFium's real glyph hit testing.
+        QSet<QString> words;
+        for (int i = 0; i < 60; ++i) {
+            const double x = 0.105 + i * 0.01;
+            const PdfTextSelection w = store.wordAt(rev, 0, QPointF(x, 0.085));
+            const QString t = w.text.trimmed();
+            if (!t.isEmpty())
+                words.insert(t);
+        }
+        QVERIFY2(words.contains(QStringLiteral("Hello")), qPrintable(words.values().join("|")));
+        QVERIFY2(words.contains(QStringLiteral("world")), qPrintable(words.values().join("|")));
+        QVERIFY2(words.contains(QStringLiteral("foo-bar")), qPrintable(words.values().join("|")));
+        QVERIFY2(words.contains(QStringLiteral("don't")) || words.contains(QStringLiteral("don\u2019t")),
+                 qPrintable(words.values().join("|")));
+        QVERIFY2(words.contains(QStringLiteral("stop")), qPrintable(words.values().join("|")));
+
+        // Pure word segmentation rules (used by double-click and exact hit refinement).
+        const QString line = QStringLiteral("Hello, world! foo-bar don't stop.");
+        QCOMPARE(PdfStore::wordRangeInText(line, 8), qMakePair(7, 11)); // world
+        QCOMPARE(PdfStore::wordRangeInText(line, 19), qMakePair(14, 20)); // foo-bar
+        QCOMPARE(PdfStore::wordRangeInText(line, 25), qMakePair(22, 26)); // don't
+        QCOMPARE(PdfStore::wordRangeInText(line, 5), qMakePair(5, 5)); // comma alone
+        const QString cjk = QStringLiteral("这是一个测试，hello");
+        QCOMPARE(PdfStore::wordRangeInText(cjk, 2), qMakePair(2, 2)); // CJK single char
+        QCOMPARE(PdfStore::wordRangeInText(cjk, 6), qMakePair(6, 6)); // full-width comma alone
+        QCOMPARE(PdfStore::wordRangeInText(cjk, 8), qMakePair(7, 11)); // latin word
+        const QString mixed1 = QStringLiteral("中hello");
+        QCOMPARE(PdfStore::wordRangeInText(mixed1, 1), qMakePair(1, 5));
+        QCOMPARE(PdfStore::wordRangeInText(mixed1, 0), qMakePair(0, 0));
+        const QString mixed2 = QStringLiteral("hello中");
+        QCOMPARE(PdfStore::wordRangeInText(mixed2, 0), qMakePair(0, 4));
+        QCOMPARE(PdfStore::wordRangeInText(mixed2, 4), qMakePair(0, 4));
+        const QString punct = QStringLiteral("...");
+        QCOMPARE(PdfStore::wordRangeInText(punct, 1), qMakePair(1, 1));
+        QVERIFY(containsCjk(QStringLiteral("かな")));
+        QVERIFY(containsCjk(QStringLiteral("한")));
+        QVERIFY(!containsCjk(QStringLiteral("hello")));
     }
 
     void themeFallsBack() {
@@ -620,6 +733,14 @@ private slots:
         QCOMPARE(backend.currentPaperIndex(), 0);
         QTRY_COMPARE(backend.pdfPageCount(), 3);
 
+        // Agent-friendly copy includes the absolute file path, page number, and selected text.
+        QGuiApplication::clipboard()->clear();
+        backend.copyPdfSelection(QStringLiteral("Aerostatic Bearing Test Page 1"), 0);
+        const QString clip = QGuiApplication::clipboard()->text();
+        QVERIFY2(clip.contains(QStringLiteral("File: ") + dir.filePath("sample.pdf")), qPrintable(clip));
+        QVERIFY2(clip.contains(QStringLiteral("Page: 1")), qPrintable(clip));
+        QVERIFY2(clip.contains(QStringLiteral("Aerostatic Bearing Test Page 1")), qPrintable(clip));
+
         // Single-page mode: test mouse wheel flipping, Ctrl+wheel zoom, and keyboard flipping.
         auto *singleView = window->findChild<QQuickItem *>("singlePdfView");
         auto *pdfView = window->findChild<QQuickItem *>("pdfView");
@@ -631,9 +752,40 @@ private slots:
         QTRY_VERIFY(singleView->isVisible());
         QCOMPARE(pdfPane->property("currentPage").toInt(), 0);
 
-        auto sendWheel = [&](QQuickItem *target, int angleY, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        // Drag-select text on the page, then Ctrl+C copies with path + page header.
+        auto *singleSheet = window->findChild<QQuickItem *>("singlePdfSheet");
+        QVERIFY(singleSheet);
+        QTRY_VERIFY(singleSheet->width() > 0 && singleSheet->height() > 0);
+        const QPoint p0 = singleSheet->mapToScene(QPointF(singleSheet->width() * 0.12,
+                                                         singleSheet->height() * 0.085)).toPoint();
+        const QPoint p1 = singleSheet->mapToScene(QPointF(singleSheet->width() * 0.45,
+                                                         singleSheet->height() * 0.085)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, p0);
+        QTest::mouseMove(window, p1);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, p1);
+        QTRY_VERIFY(pdfPane->property("hasSelection").toBool());
+        QVERIFY2(pdfPane->property("selectionText").toString().contains(QStringLiteral("Aerostatic")),
+                 qPrintable(pdfPane->property("selectionText").toString()));
+        QGuiApplication::clipboard()->clear();
+        QTest::keyClick(window, 'C', Qt::ControlModifier);
+        QTRY_VERIFY(QGuiApplication::clipboard()->text().contains(
+            QStringLiteral("File: ") + dir.filePath("sample.pdf")));
+        QVERIFY2(QGuiApplication::clipboard()->text().contains(QStringLiteral("Page: 1")),
+                 qPrintable(QGuiApplication::clipboard()->text()));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pdfPane->property("hasSelection").toBool());
+
+        // Double-click selects one word (not punctuation or the whole line).
+        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, p0);
+        QTRY_VERIFY(pdfPane->property("hasSelection").toBool());
+        QCOMPARE(pdfPane->property("selectionText").toString().trimmed(), QStringLiteral("Aerostatic"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pdfPane->property("hasSelection").toBool());
+
+        auto sendWheel = [&](QQuickItem *target, int angleY, Qt::KeyboardModifiers mods = Qt::NoModifier,
+                             int pixelY = 0) {
             const QPointF center = target->mapToScene(QPointF(target->width() / 2.0, target->height() / 2.0));
-            QWheelEvent ev(center, window->mapToGlobal(center.toPoint()), QPoint(0, 0),
+            QWheelEvent ev(center, window->mapToGlobal(center.toPoint()), QPoint(0, pixelY),
                            QPoint(0, angleY), Qt::NoButton, mods, Qt::NoScrollPhase, false);
             QCoreApplication::sendEvent(window, &ev);
         };
@@ -646,6 +798,14 @@ private slots:
         sendWheel(singleView, 60);
         QCOMPARE(pdfPane->property("currentPage").toInt(), 1);
 
+        // Pixel-only touchpad event flips pages in single-page mode after a smooth
+        // accumulation threshold, then respects the flip cooldown.
+        sendWheel(singleView, 0, Qt::NoModifier, 30);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 0);
+        QTest::qWait(140);
+        sendWheel(singleView, 0, Qt::NoModifier, -30);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 1);
+
         // Ctrl+wheel zooms in and out.
         const double zoomBefore = pdfPane->property("zoom").toDouble();
         sendWheel(singleView, 120, Qt::ControlModifier);
@@ -656,6 +816,27 @@ private slots:
         // Return to continuous mode and page 0.
         QTest::keyClick(window, 'v');
         QTRY_VERIFY(pdfView->isVisible());
+
+        // Continuous view must scroll a full notch even when Wayland reports a tiny pixelDelta too.
+        QTest::qWait(120);
+        const qreal beforeWheelY = pdfView->property("contentY").toReal();
+        sendWheel(pdfView, -120, Qt::NoModifier, 1);
+        QTRY_VERIFY(pdfView->property("contentY").toReal() > beforeWheelY + 100);
+        sendWheel(pdfView, 120, Qt::NoModifier, 1);
+        QTRY_VERIFY(qAbs(pdfView->property("contentY").toReal() - beforeWheelY) < 5);
+
+        // Pixel-only touchpad scrolling stays smooth but still moves a meaningful amount.
+        sendWheel(pdfView, 0, Qt::NoModifier, -30);
+        QTRY_VERIFY(pdfView->property("contentY").toReal() > beforeWheelY + 30);
+        sendWheel(pdfView, 0, Qt::NoModifier, 30);
+        QTRY_VERIFY(qAbs(pdfView->property("contentY").toReal() - beforeWheelY) < 6);
+
+        // Small angle-only events (high-precision wheel) scroll proportionally rather
+        // than being rounded to a whole notch or ignored.
+        sendWheel(pdfView, -20);
+        QTRY_VERIFY(pdfView->property("contentY").toReal() > beforeWheelY + 15);
+        sendWheel(pdfView, 20);
+        QTRY_VERIFY(qAbs(pdfView->property("contentY").toReal() - beforeWheelY) < 6);
 
         // Fullscreen-like wide window: side whitespace exists around the PDF page, so
         // changing the PDF pane width (toggling TreePane '[' or OutlinePane 't') must NOT

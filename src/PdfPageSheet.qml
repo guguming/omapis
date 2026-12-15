@@ -10,6 +10,12 @@ Rectangle {
     required property bool renderActive
     required property string loadingLabel
     required property color dividerColor
+    property var selectionRects: []
+
+    signal selectionPressed(real xNorm, real yNorm)
+    signal selectionDragged(real xNorm, real yNorm)
+    signal selectionReleased()
+    signal selectionDoubleClicked(real xNorm, real yNorm)
 
     readonly property string targetSource: (renderActive && pdfRevision > 0 && renderWidth > 0)
         ? ("image://pdf/" + pdfRevision + "/" + pageIndex + "/" + renderWidth)
@@ -123,6 +129,50 @@ Rectangle {
             color: isActiveHit ? Qt.rgba(1.0, 0.58, 0.0, 0.45) : Qt.rgba(1.0, 0.85, 0.15, 0.38)
             border.width: isActiveHit ? 1 : 0
             border.color: "#E06C00"
+        }
+    }
+
+    // Selected text highlight rectangles
+    Repeater {
+        model: sheet.selectionRects || []
+        delegate: Rectangle {
+            required property var modelData
+            x: modelData.x * sheet.width
+            y: modelData.y * sheet.height
+            width: Math.max(2, modelData.w * sheet.width)
+            height: Math.max(2, modelData.h * sheet.height)
+            color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.30)
+        }
+    }
+
+    MouseArea {
+        id: selectionArea
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: Qt.IBeamCursor
+        z: 2
+
+        onPressed: function(mouse) {
+            sheet.selectionPressed(Math.max(0, Math.min(1, mouse.x / sheet.width)),
+                                   Math.max(0, Math.min(1, mouse.y / sheet.height)))
+            mouse.accepted = true
+        }
+        onPositionChanged: function(mouse) {
+            if (!pressed)
+                return
+            sheet.selectionDragged(Math.max(0, Math.min(1, mouse.x / sheet.width)),
+                                   Math.max(0, Math.min(1, mouse.y / sheet.height)))
+        }
+        onReleased: function(mouse) {
+            sheet.selectionReleased()
+            mouse.accepted = true
+        }
+        onDoubleClicked: function(mouse) {
+            sheet.selectionDoubleClicked(Math.max(0, Math.min(1, mouse.x / sheet.width)),
+                                         Math.max(0, Math.min(1, mouse.y / sheet.height)))
+            mouse.accepted = true
         }
     }
 

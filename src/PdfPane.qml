@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "WheelDelta.js" as WheelDelta
 
 Rectangle {
     id: root
@@ -35,6 +36,30 @@ Rectangle {
         : Math.max(1.0, Screen.devicePixelRatio)
 
     property real singlePageWheelAccum: 0
+
+    // PDF text selection state (normalized page coordinates).
+    property int selectionPage: -1
+    property var selectionRects: []
+    property string selectionText: ""
+    property real selectionAnchorX: 0
+    property real selectionAnchorY: 0
+    property bool selectingPdfText: false
+    property bool selectionMoved: false
+    property bool pendingSelectionValid: false
+    property int pendingSelectionPage: -1
+    property real pendingSelectionX: 0
+    property real pendingSelectionY: 0
+    readonly property bool hasSelection: selectionText.trim() !== "" && selectionPage >= 0
+
+    Timer {
+        id: selectionDragTimer
+        interval: 16
+        repeat: false
+        onTriggered: {
+            if (root.pendingSelectionValid)
+                root.applyPendingPdfSelection()
+        }
+    }
 
     signal paneActivated()
     signal toggleOutlineRequested()
@@ -145,6 +170,7 @@ Rectangle {
         root.singlePageWheelAccum = 0
         if (root.customZoom)
             root.zoomAnchorWidth = root.currentFitWidth()
+        root.clearPdfSelection()
         if (root.singlePageMode) {
             singlePageFlick.contentY = 0
         } else {
@@ -220,23 +246,113 @@ Rectangle {
 
     function wheelScrollFlickable(flick, event, notchStep) {
         flick.cancelFlick()
-        const deltaY = event.pixelDelta.y !== 0
-            ? event.pixelDelta.y * 1.4
-            : (event.angleDelta.y / 120.0) * notchStep
+        const d = WheelDelta.classify(event, notchStep, 2.2)
+        const deltaY = d.y
         if (deltaY !== 0) {
             const minY = flick.originY - flick.topMargin
             const maxY = Math.max(minY, flick.originY + flick.contentHeight - flick.height + flick.bottomMargin)
             flick.contentY = Math.max(minY, Math.min(maxY, flick.contentY - deltaY))
         }
-        const deltaX = event.pixelDelta.x !== 0
-            ? event.pixelDelta.x * 1.4
-            : (event.angleDelta.x / 120.0) * notchStep
+        const deltaX = d.x
         if (deltaX !== 0 && flick.contentWidth > flick.width) {
             const minX = flick.originX - flick.leftMargin
             const maxX = Math.max(minX, flick.originX + flick.contentWidth - flick.width + flick.rightMargin)
             flick.contentX = Math.max(minX, Math.min(maxX, flick.contentX - deltaX))
         }
         event.accepted = true
+    }
+
+    function clearPdfSelection() {
+        selectionDragTimer.stop()
+        root.pendingSelectionValid = false
+        root.selectingPdfText = false
+        if (root.selectionPage === -1 && root.selectionRects.length === 0 && root.selectionText === "")
+            return
+        root.selectionPage = -1
+        root.selectionRects = []
+        root.selectionText = ""
+    }
+
+    function beginPdfSelection(pageIndex, xNorm, yNorm) {
+        root.paneActivated()
+        selectionDragTimer.stop()
+        root.pendingSelectionValid = false
+        root.selectingPdfText = true
+        root.selectionPage = pageIndex
+        root.selectionAnchorX = xNorm
+        root.selectionAnchorY = yNorm
+        root.selectionMoved = false
+        root.selectionRects = []
+        root.selectionText = ""
+    }
+
+    function applyPendingPdfSelection() {
+        if (!root.selectingPdfText || !root.pendingSelectionValid || root.pendingSelectionPage !== root.selectionPage) {
+            root.pendingSelectionValid = false
+            return
+        }
+        const pageIndex = root.pendingSelectionPage
+        const xNorm = root.pendingSelectionX
+        const yNorm = root.pendingSelectionY
+        root.pendingSelectionValid = false
+        const res = backend.pdfSelectionBetween(pageIndex, root.selectionAnchorX, root.selectionAnchorY,
+                                                xNorm, yNorm)
+        root.selectionText = res.text || ""
+        root.selectionRects = res.rects || []
+    }
+
+    function updatePdfSelection(pageIndex, xNorm, yNorm) {
+        if (!root.selectingPdfText || pageIndex !== root.selectionPage)
+            return
+        root.selectionMoved = true
+        root.pendingSelectionPage = pageIndex
+        root.pendingSelectionX = xNorm
+        root.pendingSelectionY = yNorm
+        root.pendingSelectionValid = true
+        // Leading-edge update for responsiveness, then at most one trailing call
+        // every 16 ms while the pointer keeps moving.
+        if (!selectionDragTimer.running) {
+            root.applyPendingPdfSelection()
+            selectionDragTimer.start()
+        }
+    }
+
+    function endPdfSelection() {
+        if (!root.selectingPdfText)
+            return
+        selectionDragTimer.stop()
+        if (root.pendingSelectionValid)
+            root.applyPendingPdfSelection()
+        root.selectingPdfText = false
+        if (!root.selectionMoved || root.selectionText.trim() === "") {
+            root.selectionPage = -1
+            root.selectionRects = []
+            root.selectionText = ""
+        }
+    }
+
+    function selectPdfWordAt(pageIndex, xNorm, yNorm) {
+        root.paneActivated()
+        selectionDragTimer.stop()
+        root.pendingSelectionValid = false
+        root.selectingPdfText = false
+        const res = backend.pdfWordAt(pageIndex, xNorm, yNorm)
+        root.selectionPage = pageIndex
+        root.selectionText = res.text || ""
+        root.selectionRects = res.rects || []
+        if (root.selectionText.trim() === "") {
+            root.selectionPage = -1
+            root.selectionRects = []
+            root.selectionText = ""
+        }
+    }
+
+    function copyPdfSelection() {
+        if (!root.hasSelection)
+            return false
+        backend.copyPdfSelection(root.selectionText, root.selectionPage)
+        root.toastRequested(qsTr("Copied selection with path and page"))
+        return true
     }
 
     function prefetchNeighbors() {
@@ -280,6 +396,7 @@ Rectangle {
     Connections {
         target: backend
         function onPdfChanged() {
+            root.clearPdfSelection()
             const token = ++root.restoreToken
             root.singlePageWheelAccum = 0
             root.scrollDirection = 1
@@ -337,6 +454,7 @@ Rectangle {
             }
         }
         function onSelectionChanged() {
+            root.clearPdfSelection()
             const newId = backend.currentPaper.papisId || ""
             if (newId === root.lastPaperId)
                 return
@@ -357,6 +475,8 @@ Rectangle {
         }
         if (!pageInput.activeFocus)
             pageInput.text = root.currentPageLabel()
+        if (root.singlePageMode && root.selectionPage >= 0 && root.selectionPage !== root.currentPage)
+            root.clearPdfSelection()
         root.persistReadingState()
         Qt.callLater(root.prefetchNeighbors)
     }
@@ -897,6 +1017,15 @@ Rectangle {
                     width: Math.max(pdfList.width, sheetWidth + 32)
                     height: sheetHeight
 
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton
+                        onPressed: function(mouse) {
+                            root.paneActivated()
+                            mouse.accepted = false
+                        }
+                    }
+
                     PdfPageSheet {
                         x: Math.round((parent.width - width) / 2)
                         width: pageDelegate.sheetWidth
@@ -907,14 +1036,16 @@ Rectangle {
                         renderActive: pdfList.visible
                         dividerColor: root.dividerColor
                         loadingLabel: String(pageDelegate.index + 1)
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton
-                        onPressed: function(mouse) {
-                            root.paneActivated()
-                            mouse.accepted = false
+                        selectionRects: root.selectionPage === pageDelegate.index ? root.selectionRects : []
+                        onSelectionPressed: function(xNorm, yNorm) {
+                            root.beginPdfSelection(pageDelegate.index, xNorm, yNorm)
+                        }
+                        onSelectionDragged: function(xNorm, yNorm) {
+                            root.updatePdfSelection(pageDelegate.index, xNorm, yNorm)
+                        }
+                        onSelectionReleased: root.endPdfSelection()
+                        onSelectionDoubleClicked: function(xNorm, yNorm) {
+                            root.selectPdfWordAt(pageDelegate.index, xNorm, yNorm)
                         }
                     }
                 }
@@ -929,12 +1060,11 @@ Rectangle {
                 z: 5
                 onWheel: function(wheel) {
                     if (wheel.modifiers & Qt.ControlModifier) {
-                        const d = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.pixelDelta.y * 2
-                        root.zoomByWheel(d)
+                        root.zoomByWheel(WheelDelta.classify(wheel, 120, 2.2).y)
                         wheel.accepted = true
                         return
                     }
-                    root.wheelScrollFlickable(pdfList, wheel, Math.max(160, Math.round(pdfList.height * 0.24)))
+                    root.wheelScrollFlickable(pdfList, wheel, Math.max(240, Math.round(pdfList.height * 0.30)))
                 }
             }
 
@@ -1005,8 +1135,18 @@ Rectangle {
                     }
                 }
 
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    onPressed: function(mouse) {
+                        root.paneActivated()
+                        mouse.accepted = false
+                    }
+                }
+
                 PdfPageSheet {
                     id: singleSheet
+                    objectName: "singlePdfSheet"
                     x: Math.max(14, Math.round((singlePageFlick.contentWidth - width) / 2))
                     y: Math.max(14, Math.round((singlePageFlick.contentHeight - height) / 2))
                     width: singlePageFlick.sheetWidth
@@ -1017,21 +1157,23 @@ Rectangle {
                     renderActive: singlePageFlick.visible
                     dividerColor: root.dividerColor
                     loadingLabel: root.currentPageLabel()
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.LeftButton
-                    onPressed: function(mouse) {
-                        root.paneActivated()
-                        mouse.accepted = false
+                    selectionRects: root.selectionPage === root.currentPage ? root.selectionRects : []
+                    onSelectionPressed: function(xNorm, yNorm) {
+                        root.beginPdfSelection(root.currentPage, xNorm, yNorm)
+                    }
+                    onSelectionDragged: function(xNorm, yNorm) {
+                        root.updatePdfSelection(root.currentPage, xNorm, yNorm)
+                    }
+                    onSelectionReleased: root.endPdfSelection()
+                    onSelectionDoubleClicked: function(xNorm, yNorm) {
+                        root.selectPdfWordAt(root.currentPage, xNorm, yNorm)
                     }
                 }
             }
 
             Timer {
                 id: singlePageFlipCooldown
-                interval: 160
+                interval: 120
             }
 
             // Reliable wheel & Ctrl+wheel overlay for single-page view:
@@ -1044,14 +1186,14 @@ Rectangle {
                 hoverEnabled: false
                 z: 5
                 onWheel: function(wheel) {
+                    const notchStep = Math.max(220, Math.round(singlePageFlick.height * 0.28))
                     if (wheel.modifiers & Qt.ControlModifier) {
-                        const d = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.pixelDelta.y * 2
-                        root.zoomByWheel(d)
+                        root.zoomByWheel(WheelDelta.classify(wheel, 120, 2.2).y)
                         wheel.accepted = true
                         return
                     }
-                    const isDiscreteMouse = (wheel.pixelDelta.y === 0 && wheel.angleDelta.y !== 0)
-                    const dy = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.pixelDelta.y * 2
+                    const d = WheelDelta.classify(wheel, notchStep, 2.2)
+                    const dy = d.y
                     if (dy === 0) {
                         wheel.accepted = true
                         return
@@ -1062,7 +1204,7 @@ Rectangle {
                     const atTop = singlePageFlick.contentY <= 2
 
                     if (fitsVertically || (dy < 0 && atBottom) || (dy > 0 && atTop)) {
-                        if (isDiscreteMouse) {
+                        if (d.discreteY) {
                             root.singlePageWheelAccum = 0
                             if (dy < 0 && root.currentPage + 1 < backend.pdfPageCount)
                                 root.goToPage(root.currentPage + 1, false)
@@ -1070,7 +1212,7 @@ Rectangle {
                                 root.goToPage(root.currentPage - 1, !fitsVertically)
                         } else if (!singlePageFlipCooldown.running) {
                             root.singlePageWheelAccum += dy
-                            if (Math.abs(root.singlePageWheelAccum) >= 60) {
+                            if (Math.abs(root.singlePageWheelAccum) >= Math.max(48, notchStep * 0.25)) {
                                 const dir = root.singlePageWheelAccum < 0 ? 1 : -1
                                 root.singlePageWheelAccum = 0
                                 singlePageFlipCooldown.restart()
@@ -1084,7 +1226,7 @@ Rectangle {
                         return
                     }
                     root.singlePageWheelAccum = 0
-                    root.wheelScrollFlickable(singlePageFlick, wheel, 160)
+                    root.wheelScrollFlickable(singlePageFlick, wheel, notchStep)
                 }
             }
 
@@ -1414,8 +1556,8 @@ Rectangle {
             WheelScrollArea {
                 target: infoFlick
                 visible: infoFlick.visible
-                pixelMultiplier: 1.4
-                notchStep: 150
+                pixelMultiplier: 2.2
+                notchStep: 200
                 allowHorizontal: true
             }
 
