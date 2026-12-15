@@ -24,12 +24,16 @@ int main(int argc, char *argv[]) {
     // gamma correction, whereas FreeType's default CFF stem darkening assumes
     // linear blending and double-darkens OTF/CFF glyphs (notably CJK fonts).
     QByteArray ftProps = qgetenv("FREETYPE_PROPERTIES");
-    if (!ftProps.contains("no-stem-darkening")) {
+    auto appendFtProp = [&ftProps](const QByteArray &key, const QByteArray &setting) {
+        if (ftProps.contains(key))
+            return;
         if (!ftProps.isEmpty())
             ftProps.append(' ');
-        ftProps.append("cff:no-stem-darkening=1 autofitter:no-stem-darkening=1");
-        qputenv("FREETYPE_PROPERTIES", ftProps);
-    }
+        ftProps.append(setting);
+    };
+    appendFtProp("cff:no-stem-darkening", "cff:no-stem-darkening=1");
+    appendFtProp("autofitter:no-stem-darkening", "autofitter:no-stem-darkening=1");
+    qputenv("FREETYPE_PROPERTIES", ftProps);
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("omapis");
@@ -63,7 +67,10 @@ int main(int argc, char *argv[]) {
         probe.setStyleHint(QFont::SansSerif);
         const QString resolved = QFontInfo(probe).family();
         QFont uiFont = app.font();
-        uiFont.setFamily(resolved.isEmpty() ? QStringLiteral("sans-serif") : resolved);
+        if (!resolved.isEmpty() && resolved.compare(QLatin1String("sans-serif"), Qt::CaseInsensitive) != 0)
+            uiFont.setFamilies({resolved, QStringLiteral("sans-serif")});
+        else
+            uiFont.setFamily(QStringLiteral("sans-serif"));
         uiFont.setStyleHint(QFont::SansSerif);
         uiFont.setHintingPreference(QFont::PreferDefaultHinting);
         app.setFont(uiFont);

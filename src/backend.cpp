@@ -835,16 +835,6 @@ bool Backend::openWithApp(const QString &appId) const {
     return false;
 }
 
-bool Backend::openPaperFolder() const {
-    const QString folder = m_currentPaper.value(QStringLiteral("docFolder")).toString();
-    if (folder.isEmpty() || !QDir(folder).exists())
-        return false;
-    const QString folio = QStandardPaths::findExecutable(QStringLiteral("folio"));
-    if (!folio.isEmpty())
-        return QProcess::startDetached(folio, {folder});
-    return QProcess::startDetached(QStringLiteral("xdg-open"), {folder});
-}
-
 QString Backend::currentAbsolutePath() const {
     const QString pdf = activePdfPath();
     if (!pdf.isEmpty())

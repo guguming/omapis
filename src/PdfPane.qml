@@ -24,6 +24,7 @@ Rectangle {
     property bool restoringState: false
     property int restoreToken: 0
     property string lastPaperId: ""
+    property string lastFilePath: ""
     property int scrollDirection: 1
     property int lastPageForDir: 0
 
@@ -72,6 +73,12 @@ Rectangle {
         return Math.round(val * root.dpr) / root.dpr
     }
 
+    function clampSnap(val, minVal, maxVal) {
+        if (maxVal <= minVal)
+            return minVal
+        return Math.max(minVal, Math.min(maxVal, snapPixel(val)))
+    }
+
     function currentFitWidth() {
         return root.singlePageMode ? singlePageFlick.fitWidth : pdfList.fitWidth
     }
@@ -83,8 +90,12 @@ Rectangle {
         const activePath = backend.activeFilePath || ""
         const primaryPdf = backend.currentPaper.pdfPath || ""
         if (activePath !== "" && primaryPdf !== "" && activePath !== primaryPdf) {
-            const slash = activePath.lastIndexOf("/")
-            return papisId + "|" + (slash >= 0 ? activePath.slice(slash + 1) : activePath)
+            const folder = backend.currentPaper.docFolder || ""
+            const prefix = folder !== "" ? (folder.endsWith("/") ? folder : (folder + "/")) : ""
+            const rel = (prefix !== "" && activePath.startsWith(prefix))
+                ? activePath.slice(prefix.length)
+                : activePath
+            return papisId + "|" + rel
         }
         return papisId
     }
@@ -123,13 +134,18 @@ Rectangle {
     function goToPage(pageIndex, alignBottom) {
         if (backend.pdfPageCount <= 0)
             return
+        if (root.restoringState) {
+            ++root.restoreToken
+            root.restoringState = false
+        }
         const clamped = Math.max(0, Math.min(backend.pdfPageCount - 1, pageIndex))
         root.currentPage = clamped
         if (root.singlePageMode) {
             singlePageFlick.cancelFlick()
             if (alignBottom) {
                 Qt.callLater(function() {
-                    singlePageFlick.contentY = root.snapPixel(Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height))
+                    const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
+                    singlePageFlick.contentY = root.clampSnap(maxY, 0, maxY)
                 })
             } else {
                 singlePageFlick.contentY = 0
@@ -154,7 +170,7 @@ Rectangle {
                 const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
                 if (maxY > 0) {
                     const desired = singleSheet.y + yRatio * singleSheet.height - singlePageFlick.height * 0.35
-                    singlePageFlick.contentY = root.snapPixel(Math.max(0, Math.min(maxY, desired)))
+                    singlePageFlick.contentY = root.clampSnap(desired, 0, maxY)
                 }
             } else {
                 pdfList.positionViewAtIndex(clamped, ListView.Beginning)
@@ -163,7 +179,7 @@ Rectangle {
                 if (offset > 0) {
                     const minY = pdfList.originY - pdfList.topMargin
                     const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
-                    pdfList.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, pdfList.contentY + offset)))
+                    pdfList.contentY = root.clampSnap(pdfList.contentY + offset, minY, maxY)
                 }
             }
         })
@@ -231,7 +247,7 @@ Rectangle {
                     const minY = pdfList.originY - pdfList.topMargin
                     const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
                     const desired = centerRatio * pdfList.contentHeight - pdfList.height * 0.5
-                    pdfList.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, desired)))
+                    pdfList.contentY = root.clampSnap(desired, minY, maxY)
                 }
             })
         }
@@ -267,13 +283,13 @@ Rectangle {
         if (deltaY !== 0) {
             const minY = flick.originY - flick.topMargin
             const maxY = Math.max(minY, flick.originY + flick.contentHeight - flick.height + flick.bottomMargin)
-            flick.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, flick.contentY - deltaY)))
+            flick.contentY = root.clampSnap(flick.contentY - deltaY, minY, maxY)
         }
         const deltaX = d.x
         if (deltaX !== 0 && flick.contentWidth > flick.width) {
             const minX = flick.originX - flick.leftMargin
             const maxX = Math.max(minX, flick.originX + flick.contentWidth - flick.width + flick.rightMargin)
-            flick.contentX = root.snapPixel(Math.max(minX, Math.min(maxX, flick.contentX - deltaX)))
+            flick.contentX = root.clampSnap(flick.contentX - deltaX, minX, maxX)
         }
         event.accepted = true
     }
@@ -394,7 +410,7 @@ Rectangle {
             }
             const minY = pdfList.originY - pdfList.topMargin
             const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
-            pdfList.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, pdfList.contentY + pixels)))
+            pdfList.contentY = root.clampSnap(pdfList.contentY + pixels, minY, maxY)
         } else {
             const maxInfoY = Math.max(0, infoFlick.contentHeight - infoFlick.height)
             infoFlick.contentY = Math.max(0, Math.min(maxInfoY, infoFlick.contentY + pixels))
@@ -474,13 +490,20 @@ Rectangle {
             }
         }
         function onSelectionChanged() {
-            root.clearPdfSelection()
             const newId = backend.currentPaper.papisId || ""
-            if (newId === root.lastPaperId)
+            const newFile = backend.activeFilePath || ""
+            const paperChanged = newId !== root.lastPaperId
+            const fileChanged = newFile !== root.lastFilePath
+            if (!paperChanged && !fileChanged)
                 return
-            root.lastPaperId = newId
-            infoFlick.contentY = 0
+            root.clearPdfSelection()
+            if (paperChanged) {
+                root.lastPaperId = newId
+                infoFlick.contentY = 0
+            }
+            root.lastFilePath = newFile
             root.pdfSearchOpen = false
+            pdfSearchInput.focus = false
             pdfSearchInput.text = ""
         }
         function onPdfSearchHitReady(pageIndex, yRatio) {
@@ -803,6 +826,7 @@ Rectangle {
                         objectName: "filesMenu"
                         y: filesBtn.height + 4
                         x: filesBtn.width - width
+                        margins: 6
                         width: Math.min(340, Math.max(230, root.width - 32))
                         padding: 6
                         focus: true
@@ -967,6 +991,7 @@ Rectangle {
                         objectName: "externalMenu"
                         y: externalBtn.height + 4
                         x: externalBtn.width - width
+                        margins: 6
                         padding: 6
                         focus: true
                         background: Rectangle {
@@ -1132,11 +1157,8 @@ Rectangle {
                     const minX = originX
                     const maxX = Math.max(minX, originX + contentWidth - width)
                     const centered = originX + (contentWidth - width) / 2
-                    const target = maxX <= minX
-                        ? minX
-                        : Math.max(minX, Math.min(maxX, centered + hCenterOffset))
                     adjustingContentX = true
-                    contentX = root.snapPixel(target)
+                    contentX = root.clampSnap(centered + hCenterOffset, minX, maxX)
                     adjustingContentX = false
                 }
 
@@ -1294,11 +1316,8 @@ Rectangle {
                     const minX = originX
                     const maxX = Math.max(minX, originX + contentWidth - width)
                     const centered = originX + (contentWidth - width) / 2
-                    const target = maxX <= minX
-                        ? minX
-                        : Math.max(minX, Math.min(maxX, centered + hCenterOffset))
                     adjustingContentX = true
-                    contentX = root.snapPixel(target)
+                    contentX = root.clampSnap(centered + hCenterOffset, minX, maxX)
                     adjustingContentX = false
                 }
 

@@ -759,6 +759,7 @@ private slots:
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir dir;
         QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 3));
+        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 2));
         const QString dbPath = dir.filePath("test.sqlite");
         const QString pinsPath = dir.filePath("pins.json");
         const QString journalsPath = dir.filePath("journals.json");
@@ -963,9 +964,36 @@ private slots:
         QVERIFY(!pdfPane->property("pdfSearchOpen").toBool());
         QCOMPARE(backend.pdfSearchCount(), 0);
 
-        // Reading state restores page when switching away and back to the same paper.
+        // Switching to another PDF of the SAME paper must close & clear the in-PDF search bar,
+        // and maintain independent per-file reading state.
+        auto *pdfSearchInput = window->findChild<QQuickItem *>("pdfSearchInput");
+        QVERIFY(pdfSearchInput);
+        QMetaObject::invokeMethod(pdfPane, "openPdfSearch");
+        pdfSearchInput->setProperty("text", QStringLiteral("aerostatic"));
+        backend.searchPdf(QStringLiteral("aerostatic"));
+        QTRY_COMPARE(backend.pdfSearchCount(), 3);
+        QVERIFY(pdfPane->property("pdfSearchOpen").toBool());
         QMetaObject::invokeMethod(pdfPane, "goToPage", Q_ARG(QVariant, 2), Q_ARG(QVariant, false));
         QCOMPARE(pdfPane->property("currentPage").toInt(), 2);
+        QVERIFY(backend.selectPaperFile(dir.filePath("supp.pdf")));
+        QTRY_COMPARE(backend.pdfPageCount(), 2);
+        QVERIFY(!pdfPane->property("pdfSearchOpen").toBool());
+        QCOMPARE(pdfSearchInput->property("text").toString(), QString());
+        QCOMPARE(backend.pdfSearchCount(), 0);
+        QCOMPARE(pdfPane->property("currentPage").toInt(), 0);
+        QMetaObject::invokeMethod(pdfPane, "goToPage", Q_ARG(QVariant, 1), Q_ARG(QVariant, false));
+        QCOMPARE(pdfPane->property("currentPage").toInt(), 1);
+        QVERIFY(backend.selectPaperFile(dir.filePath("sample.pdf")));
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 2);
+        QVERIFY(backend.selectPaperFile(dir.filePath("supp.pdf")));
+        QTRY_COMPARE(backend.pdfPageCount(), 2);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 1);
+        QVERIFY(backend.selectPaperFile(dir.filePath("sample.pdf")));
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 2);
+
+        // Reading state restores page when switching away and back to the same paper.
         backend.selectPaper(1);
         QTRY_COMPARE(backend.pdfPageCount(), 3);
         backend.selectPaper(0);

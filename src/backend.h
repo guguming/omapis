@@ -141,7 +141,6 @@ public:
     Q_INVOKABLE bool openExternalPdf() const;
     Q_INVOKABLE bool openExternalFile(const QString &filePath) const;
     Q_INVOKABLE bool openWithApp(const QString &appId) const;
-    Q_INVOKABLE bool openPaperFolder() const;
     Q_INVOKABLE QString currentRelativePath() const;
     Q_INVOKABLE QString currentAbsolutePath() const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
