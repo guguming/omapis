@@ -4,8 +4,8 @@ Rectangle {
     id: root
 
     required property color mutedColor
+    required property string glyph
 
-    property string glyph
     property real iconSize: 15
     property bool muted: false
     property bool toggled: false

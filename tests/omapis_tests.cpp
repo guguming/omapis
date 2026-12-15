@@ -530,105 +530,7 @@ private slots:
         QVERIFY(reopened.paperReadingState(QStringLiteral("missing")).isEmpty());
     }
 
-    void readingStateKeyDerivesExistingDocumentKeyBoundaries() {
-        QTemporaryDir dir;
-        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 2));
-        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 1));
-        QVERIFY(QDir().mkpath(dir.filePath("a")));
-        QVERIFY(QDir().mkpath(dir.filePath("b")));
-        QVERIFY(writeMinimalPdf(dir.filePath("a/chapter.pdf"), 1));
-        QVERIFY(writeMinimalPdf(dir.filePath("b/chapter.pdf"), 1));
-        const QString dbPath = dir.filePath("test.sqlite");
-        const QString pinsPath = dir.filePath("pins.json");
-        const QString journalsPath = dir.filePath("journals.json");
-        const QString docJson = QStringLiteral(R"({
-            "type": "article",
-            "title": "Key Derivation Test",
-            "author": "Tester",
-            "year": "2024",
-            "ref": "Tester_2024",
-            "files": ["sample.pdf", "supp.pdf", "a/chapter.pdf", "b/chapter.pdf"]
-        })");
-        QVERIFY(createSingleDocumentDb(dbPath, dir.path(), QStringLiteral("id1"), docJson));
-
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
-        Theme theme(dir.path());
-        auto pdfStore = std::make_shared<PdfStore>();
-        Backend backend(pdfStore, dbPath, pinsPath, journalsPath);
-
-        QQmlApplicationEngine engine;
-        engine.addImageProvider(QStringLiteral("pdf"), new PdfImageProvider(pdfStore));
-        QStringList warnings;
-        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
-            for (const auto &error : errors)
-                warnings << error.toString();
-        });
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("backend", &backend);
-        engine.load(QUrl("qrc:/Main.qml"));
-        QVERIFY(!engine.rootObjects().isEmpty());
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-
-        QTRY_COMPARE(backend.totalCount(), 1);
-        QTRY_COMPARE(backend.pdfPageCount(), 2);
-        auto *pdfPane = window->findChild<QQuickItem *>("pdfPane");
-        QVERIFY(pdfPane);
-        auto stateKey = [&]() {
-            return backend.currentReadingStateKey();
-        };
-
-        const QString papisId = backend.currentPaper().value(QStringLiteral("papisId")).toString();
-        QCOMPARE(papisId, QStringLiteral("id1"));
-        const QString primaryPath = backend.currentPaper().value(QStringLiteral("pdfPath")).toString();
-        QCOMPARE(backend.activeFilePath(), primaryPath);
-        QCOMPARE(stateKey(), papisId);
-        QCOMPARE(stateKey(), QStringLiteral("id1"));
-
-        QStringList files;
-        for (const QVariant &entry : backend.currentPaper().value(QStringLiteral("files")).toList())
-            files << entry.toMap().value(QStringLiteral("path")).toString();
-        QString suppPath;
-        QString chapterAPath;
-        QString chapterBPath;
-        for (const QString &file : files) {
-            if (QFileInfo(file).fileName() == QStringLiteral("supp.pdf"))
-                suppPath = file;
-            else if (file.endsWith(QStringLiteral("/a/chapter.pdf")))
-                chapterAPath = file;
-            else if (file.endsWith(QStringLiteral("/b/chapter.pdf")))
-                chapterBPath = file;
-        }
-        QVERIFY(!suppPath.isEmpty());
-        QVERIFY(!chapterAPath.isEmpty());
-        QVERIFY(!chapterBPath.isEmpty());
-
-        QVERIFY(backend.selectPaperFile(suppPath));
-        QTRY_COMPARE(backend.pdfPageCount(), 1);
-        QCOMPARE(backend.activeFilePath(), suppPath);
-        QCOMPARE(stateKey(), QStringLiteral("id1|supp.pdf"));
-
-        QVERIFY(backend.selectPaperFile(chapterAPath));
-        QTRY_COMPARE(backend.pdfPageCount(), 1);
-        QCOMPARE(backend.activeFilePath(), chapterAPath);
-        const QString keyA = stateKey();
-        QCOMPARE(keyA, QStringLiteral("id1|a/chapter.pdf"));
-
-        QVERIFY(backend.selectPaperFile(chapterBPath));
-        QTRY_COMPARE(backend.pdfPageCount(), 1);
-        QCOMPARE(backend.activeFilePath(), chapterBPath);
-        const QString keyB = stateKey();
-        QCOMPARE(keyB, QStringLiteral("id1|b/chapter.pdf"));
-        QVERIFY(keyA != keyB);
-
-        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
-        QCoreApplication::removeTranslator(&translator);
-    }
-
-    void readingStateKeyNormalizesDocFolderTrailingSlash() {
+    void readingStateKeyDerivesAndNormalizesDocumentKeys() {
         QTemporaryDir dir;
         QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 2));
         QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 1));
@@ -657,6 +559,8 @@ private slots:
         QTRY_COMPARE(plain.totalCount(), 1);
         QTRY_COMPARE(slash.pdfPageCount(), 2);
         QTRY_COMPARE(plain.pdfPageCount(), 2);
+        QCOMPARE(slash.activeFilePath(), slash.currentPaper().value(QStringLiteral("pdfPath")).toString());
+        QCOMPARE(plain.activeFilePath(), plain.currentPaper().value(QStringLiteral("pdfPath")).toString());
 
         auto findFile = [](const Backend &backend, const QString &suffix) {
             const QVariantList files = backend.currentPaper().value(QStringLiteral("files")).toList();
@@ -683,6 +587,8 @@ private slots:
             QVERIFY(!plainPath.isEmpty());
             QVERIFY(slash.selectPaperFile(slashPath));
             QVERIFY(plain.selectPaperFile(plainPath));
+            QTRY_COMPARE(slash.pdfPageCount(), 1);
+            QTRY_COMPARE(plain.pdfPageCount(), 1);
             QCOMPARE(slash.currentReadingStateKey(), expected[i]);
             QCOMPARE(plain.currentReadingStateKey(), expected[i]);
             const QString key = slash.currentReadingStateKey();
@@ -713,6 +619,7 @@ private slots:
         QSignalSpy activeSpy(&backend, &Backend::activeDocumentChanged);
         QSignalSpy selectionSpy(&backend, &Backend::selectionChanged);
         QTRY_COMPARE(backend.totalCount(), 3);
+        QCOMPARE(backend.currentPaper().value(QStringLiteral("papisId")).toString(), QStringLiteral("id1"));
         QTRY_COMPARE(backend.pdfPageCount(), 3);
         activeSpy.clear();
         selectionSpy.clear();
@@ -724,11 +631,16 @@ private slots:
 
         backend.searchPdf(QStringLiteral("aerostatic"));
         QTRY_COMPARE(backend.pdfSearchCount(), 3);
+        QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
+        QCOMPARE(backend.pdfSearchCurrent(), 0);
+        QVERIFY(!backend.pdfSearchHighlights().isEmpty());
         backend.selectPaper(backend.currentPaperIndex());
         QCOMPARE(activeSpy.count(), 0);
         QCOMPARE(selectionSpy.count(), 0);
         QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
         QCOMPARE(backend.pdfSearchCount(), 3);
+        QCOMPARE(backend.pdfSearchCurrent(), 0);
+        QVERIFY(!backend.pdfSearchHighlights().isEmpty());
 
         // Metadata-only changes (pin) still emit selectionChanged, not activeDocumentChanged.
         backend.togglePin(QStringLiteral("id1"));
@@ -745,6 +657,8 @@ private slots:
         QVERIFY(selectionSpy.count() >= 1);
         QVERIFY(backend.pdfSearchQuery().isEmpty());
         QCOMPARE(backend.pdfSearchCount(), 0);
+        QCOMPARE(backend.pdfSearchCurrent(), -1);
+        QVERIFY(backend.pdfSearchHighlights().isEmpty());
         QTRY_COMPARE(backend.pdfPageCount(), 2);
         selectionSpy.clear();
 
@@ -760,42 +674,6 @@ private slots:
         QVERIFY(selectionSpy.count() >= 1);
         QVERIFY(backend.pdfSearchQuery().isEmpty());
         QTRY_COMPARE(backend.pdfPageCount(), 3);
-    }
-
-    void searchStateResetsOnlyWhenActiveFileChanges() {
-        QTemporaryDir dir;
-        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 3));
-        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 2));
-        QVERIFY(write(dir.filePath("notes.md"), "# Notes\n"));
-        const QString dbPath = dir.filePath("test.sqlite");
-        const QString pinsPath = dir.filePath("pins.json");
-        const QString journalsPath = dir.filePath("journals.json");
-        QVERIFY(createSampleDb(dbPath, dir.path()));
-
-        Backend backend(nullptr, dbPath, pinsPath, journalsPath);
-        QTRY_COMPARE(backend.totalCount(), 3);
-        QCOMPARE(backend.currentPaper().value(QStringLiteral("papisId")).toString(), QStringLiteral("id1"));
-        QTRY_COMPARE(backend.pdfPageCount(), 3);
-
-        backend.searchPdf(QStringLiteral("aerostatic"));
-        QTRY_COMPARE(backend.pdfSearchCount(), 3);
-        QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
-        QVERIFY(!backend.pdfSearchHighlights().isEmpty());
-
-        // Re-selecting the same paper must keep the active search state.
-        backend.selectPaper(backend.currentPaperIndex());
-        QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
-        QCOMPARE(backend.pdfSearchCount(), 3);
-        QCOMPARE(backend.pdfSearchCurrent(), 0);
-        QVERIFY(!backend.pdfSearchHighlights().isEmpty());
-
-        // Switching to another attachment of the same paper must clear search state.
-        QVERIFY(backend.selectPaperFile(dir.filePath("supp.pdf")));
-        QTRY_COMPARE(backend.pdfPageCount(), 2);
-        QVERIFY(backend.pdfSearchQuery().isEmpty());
-        QCOMPARE(backend.pdfSearchCount(), 0);
-        QCOMPARE(backend.pdfSearchCurrent(), -1);
-        QVERIFY(backend.pdfSearchHighlights().isEmpty());
     }
 
     void failedPersistenceWritesKeepExistingFilesIntact() {

@@ -1420,7 +1420,6 @@ Rectangle {
                 onToastRequested: function(message) { root.toastRequested(message) }
             }
 
-
             Label {
                 anchors.centerIn: parent
                 visible: !root.hasPaper

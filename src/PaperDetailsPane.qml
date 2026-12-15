@@ -63,7 +63,6 @@ Item {
         id: infoFlick
         objectName: "detailsView"
         anchors.fill: parent
-        visible: root.visible
         clip: true
         contentWidth: width
         contentHeight: detailsColumn.implicitHeight + 48
@@ -213,7 +212,6 @@ Item {
 
     WheelScrollArea {
         target: infoFlick
-        visible: infoFlick.visible
         pixelMultiplier: 2.2
         notchStep: 200
         allowHorizontal: true
