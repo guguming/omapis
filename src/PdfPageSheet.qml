@@ -15,46 +15,96 @@ Rectangle {
         ? ("image://pdf/" + pdfRevision + "/" + pageIndex + "/" + renderWidth)
         : ""
 
-    property string committedSource: ""
-    property int committedRevision: -1
-    property int committedPage: -1
-    readonly property bool hasCommittedForPage: committedSource !== ""
-        && committedRevision === pdfRevision
-        && committedPage === pageIndex
+    // Ping-pong double buffer: only one slot holds a texture in steady state;
+    // when renderWidth changes for the same page, the inactive slot decodes the
+    // new resolution while the front slot stays visible on GPU with zero flash,
+    // then swaps and releases the old slot immediately on Image.Ready.
+    property int frontSlot: 0
+    property int frontRevision: -1
+    property int frontPage: -1
+    property string frontSource: ""
+    property string slot0Source: ""
+    property string slot1Source: ""
+
+    readonly property bool showingReadyImage: (frontSlot === 0 ? img0.visible : img1.visible)
+
+    function syncTarget() {
+        if (targetSource === "") {
+            slot0Source = ""
+            slot1Source = ""
+            frontSource = ""
+            frontRevision = -1
+            frontPage = -1
+            return
+        }
+        const samePage = (frontRevision === pdfRevision && frontPage === pageIndex && frontSource !== "")
+        if (samePage && frontSource === targetSource) {
+            if (frontSlot === 0)
+                slot1Source = ""
+            else
+                slot0Source = ""
+            return
+        }
+        if (!samePage) {
+            frontSlot = 0
+            frontSource = ""
+            frontRevision = -1
+            frontPage = -1
+            slot1Source = ""
+            slot0Source = targetSource
+            return
+        }
+        if (frontSlot === 0)
+            slot1Source = targetSource
+        else
+            slot0Source = targetSource
+    }
+
+    onTargetSourceChanged: syncTarget()
+    Component.onCompleted: syncTarget()
 
     color: "#ffffff"
     border.width: 1
     border.color: sheet.dividerColor
 
-    // Keep the previously rendered resolution stretched underneath while a new
-    // width is decoding for the same (revision, pageIndex) to avoid white flashes.
     Image {
-        id: prevImg
+        id: img0
         anchors.fill: parent
         asynchronous: true
         cache: false
         smooth: true
         mipmap: false
         fillMode: Image.Stretch
-        visible: sheet.hasCommittedForPage
-        source: sheet.hasCommittedForPage ? sheet.committedSource : ""
+        visible: sheet.frontSlot === 0 && status === Image.Ready && sheet.slot0Source !== ""
+        source: sheet.slot0Source
+        onStatusChanged: {
+            if (status === Image.Ready && sheet.slot0Source !== "" && sheet.slot0Source === sheet.targetSource) {
+                sheet.frontSlot = 0
+                sheet.frontSource = sheet.slot0Source
+                sheet.frontRevision = sheet.pdfRevision
+                sheet.frontPage = sheet.pageIndex
+                sheet.slot1Source = ""
+            }
+        }
     }
 
     Image {
-        id: currImg
+        id: img1
         anchors.fill: parent
         asynchronous: true
         cache: false
         smooth: true
         mipmap: false
         fillMode: Image.Stretch
-        visible: status === Image.Ready
-        source: sheet.targetSource
+        visible: sheet.frontSlot === 1 && status === Image.Ready && sheet.slot1Source !== ""
+        source: sheet.slot1Source
         onStatusChanged: {
-            if (status === Image.Ready && sheet.targetSource !== "") {
-                sheet.committedSource = sheet.targetSource
-                sheet.committedRevision = sheet.pdfRevision
-                sheet.committedPage = sheet.pageIndex
+            if (status === Image.Ready && sheet.slot1Source !== "" && sheet.slot1Source === sheet.targetSource) {
+                sheet.frontSlot = 1
+                sheet.frontSource = sheet.slot1Source
+                sheet.frontRevision = sheet.pdfRevision
+                sheet.frontPage = sheet.pageIndex
+                sheet.slot0Source = ""
             }
         }
     }
@@ -78,7 +128,7 @@ Rectangle {
 
     Label {
         anchors.centerIn: parent
-        visible: currImg.status === Image.Loading && !(sheet.hasCommittedForPage && prevImg.status === Image.Ready)
+        visible: sheet.targetSource !== "" && !sheet.showingReadyImage
         text: sheet.loadingLabel
         font.pixelSize: 18
         color: "#999999"

@@ -674,18 +674,29 @@ private slots:
         QTest::keyClick(window, '[');
         QTRY_VERIFY(window->property("showTree").toBool());
 
-        // In-PDF search with n / Shift+N keyboard navigation.
+        // In-PDF search: re-selecting the same paper must not desync or close the search bar;
+        // first Escape blurs the input while keeping highlights for n / Shift+N, second Escape closes it.
+        QMetaObject::invokeMethod(pdfPane, "openPdfSearch");
+        QVERIFY(pdfPane->property("pdfSearchOpen").toBool());
         backend.searchPdf(QStringLiteral("aerostatic"));
         QTRY_COMPARE(backend.pdfSearchCount(), 3);
         QCOMPARE(backend.pdfSearchCurrent(), 0);
         QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 0);
+        backend.selectPaper(backend.currentPaperIndex());
+        QVERIFY(pdfPane->property("pdfSearchOpen").toBool());
+        QCOMPARE(backend.pdfSearchCount(), 3);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(pdfPane->property("pdfSearchOpen").toBool());
+        QVERIFY(!pdfPane->property("inputFocused").toBool());
         QTest::keyClick(window, 'n');
         QCOMPARE(backend.pdfSearchCurrent(), 1);
         QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 1);
         QTest::keyClick(window, 'N', Qt::ShiftModifier);
         QCOMPARE(backend.pdfSearchCurrent(), 0);
         QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 0);
-        backend.clearPdfSearch();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!pdfPane->property("pdfSearchOpen").toBool());
+        QCOMPARE(backend.pdfSearchCount(), 0);
 
         // Reading state restores page when switching away and back to the same paper.
         QMetaObject::invokeMethod(pdfPane, "goToPage", Q_ARG(QVariant, 2), Q_ARG(QVariant, false));
@@ -696,7 +707,9 @@ private slots:
         QTRY_COMPARE(backend.pdfPageCount(), 3);
         QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 2);
 
-        // Down moves selection; 'p' pins current paper; 't' opens outline; ']' hides & restores right group remembering outline.
+        // Return focus to paper list pane: Down moves selection; 'p' pins current paper; 't' opens outline; ']' hides & restores right group remembering outline.
+        QTest::keyClick(window, 'h');
+        QCOMPARE(window->property("activePane").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(backend.currentPaperIndex(), 1);
         QTest::keyClick(window, 'p');

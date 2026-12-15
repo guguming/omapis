@@ -21,6 +21,8 @@ Rectangle {
     property int currentPage: 0
     property bool pdfSearchOpen: false
     property bool restoringState: false
+    property int restoreToken: 0
+    property string lastPaperId: ""
     property int scrollDirection: 1
     property int lastPageForDir: 0
 
@@ -102,10 +104,13 @@ Rectangle {
         if (backend.pdfPageCount <= 0)
             return
         const clamped = Math.max(0, Math.min(backend.pdfPageCount - 1, pageIndex))
+        const rev = backend.pdfRevision
         root.goToPage(clamped, false)
         if (yRatio === undefined || yRatio < 0)
             return
         Qt.callLater(function() {
+            if (rev !== backend.pdfRevision || backend.pdfPageCount <= clamped)
+                return
             if (root.singlePageMode) {
                 const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
                 if (maxY > 0) {
@@ -275,6 +280,7 @@ Rectangle {
     Connections {
         target: backend
         function onPdfChanged() {
+            const token = ++root.restoreToken
             root.singlePageWheelAccum = 0
             root.scrollDirection = 1
             if (backend.pdfPageCount <= 0) {
@@ -319,6 +325,8 @@ Rectangle {
                 Qt.callLater(root.prefetchNeighbors)
             } else {
                 Qt.callLater(function() {
+                    if (token !== root.restoreToken)
+                        return
                     if (savedPage > 0 && pdfList.count > savedPage)
                         pdfList.positionViewAtIndex(savedPage, ListView.Beginning)
                     else
@@ -329,6 +337,10 @@ Rectangle {
             }
         }
         function onSelectionChanged() {
+            const newId = backend.currentPaper.papisId || ""
+            if (newId === root.lastPaperId)
+                return
+            root.lastPaperId = newId
             infoFlick.contentY = 0
             root.pdfSearchOpen = false
             pdfSearchInput.text = ""

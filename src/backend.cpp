@@ -143,9 +143,10 @@ void Backend::scheduleReadingStateSave() {
 
 void Backend::saveReadingState() {
     m_stateSaveTimer.stop();
-    m_stateDirty = false;
-    if (m_statePath.isEmpty())
+    if (m_statePath.isEmpty()) {
+        m_stateDirty = false;
         return;
+    }
 
     QVector<QPair<QString, ReadingState>> entries;
     entries.reserve(m_readingStates.size());
@@ -172,13 +173,19 @@ void Backend::saveReadingState() {
     root.insert(QStringLiteral("papers"), papersObj);
 
     const QFileInfo info(m_statePath);
-    QDir().mkpath(info.absolutePath());
+    if (!QDir().mkpath(info.absolutePath()))
+        return;
     QSaveFile file(m_statePath);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly))
         return;
-    file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
-    file.commit();
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return;
+    }
+    if (file.commit())
+        m_stateDirty = false;
 }
 
 void Backend::setSinglePageMode(bool singlePage) {
@@ -464,10 +471,19 @@ void Backend::selectPaper(int row) {
     const PaperItem *paper = m_papersModel.paperAt(row);
     const QString newId = paper ? paper->papisId : QString();
     const bool samePaper = (newId == m_currentPapisId && !newId.isEmpty());
+    const QVariantMap newMap = m_papersModel.paperMapAt(row);
+
+    if (samePaper && row == m_currentPaperIndex && newMap == m_currentPaper) {
+        if (m_pdfPageCount == 0 && !m_pdfLoading) {
+            clearPdfSearch();
+            loadCurrentPdf();
+        }
+        return;
+    }
 
     m_currentPaperIndex = row;
     m_currentPapisId = newId;
-    m_currentPaper = m_papersModel.paperMapAt(row);
+    m_currentPaper = newMap;
     emit selectionChanged();
 
     if (!samePaper || (m_pdfPageCount == 0 && !m_pdfLoading)) {
