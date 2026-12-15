@@ -269,11 +269,11 @@ Rectangle {
                 anchors.topMargin: 4
                 anchors.bottomMargin: 4
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors.rightMargin: paperScrollBar.needed ? 11 : 6
                 clip: true
                 spacing: 2
                 model: backend.papersModel
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: paperScrollBar
 
                 delegate: Item {
                     id: rowWrapper
@@ -492,6 +492,16 @@ Rectangle {
                         opacity: 0.35
                     }
                 }
+            }
+
+            SlimScrollBar {
+                id: paperScrollBar
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                anchors.rightMargin: 2
             }
 
             WheelScrollArea {

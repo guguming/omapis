@@ -88,11 +88,11 @@ Rectangle {
                 anchors.topMargin: 6
                 anchors.bottomMargin: 6
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors.rightMargin: outlineScrollBar.needed ? 11 : 6
                 clip: true
                 spacing: 1
                 model: backend.pdfOutline
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: outlineScrollBar
 
                 delegate: Rectangle {
                     id: entryRect
@@ -142,6 +142,16 @@ Rectangle {
                         onClicked: root.pageSelected(entryRect.entryPage)
                     }
                 }
+            }
+
+            SlimScrollBar {
+                id: outlineScrollBar
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                anchors.rightMargin: 2
             }
 
             WheelScrollArea {

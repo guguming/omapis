@@ -1113,7 +1113,7 @@ Rectangle {
                 cacheBuffer: 900
                 model: backend.pdfPageCount
                 contentWidth: Math.max(width, pageWidth + 32)
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: SlimScrollBar {}
 
                 onContentYChanged: {
                     if (!visible || count === 0 || root.restoringState)
@@ -1594,7 +1594,7 @@ Rectangle {
                 clip: true
                 contentWidth: width
                 contentHeight: detailsColumn.implicitHeight + 48
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: SlimScrollBar {}
 
                 ColumnLayout {
                     id: detailsColumn

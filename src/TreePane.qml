@@ -141,11 +141,11 @@ Rectangle {
                 anchors.topMargin: 6
                 anchors.bottomMargin: 6
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors.rightMargin: treeScrollBar.needed ? 11 : 6
                 clip: true
                 spacing: 1
                 model: backend.collectionsModel
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: treeScrollBar
 
                 delegate: Rectangle {
                     id: rowRect
@@ -244,6 +244,16 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            SlimScrollBar {
+                id: treeScrollBar
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                anchors.rightMargin: 2
             }
 
             WheelScrollArea {
