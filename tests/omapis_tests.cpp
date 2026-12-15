@@ -846,7 +846,10 @@ private slots:
         QTRY_VERIFY(pdfView->width() > 1100);
         const int contPageWidthBefore = pdfView->property("pageWidth").toInt();
         const int contRenderWidthBefore = pdfView->property("renderWidth").toInt();
+        const qreal pdfDpr = pdfPane->property("dpr").toReal();
         QVERIFY(contPageWidthBefore > 0 && contPageWidthBefore < pdfView->width() - 100);
+        // Rendered bitmap width must match exact physical pixel width (1:1) to avoid bilinear text blur.
+        QCOMPARE(contRenderWidthBefore, qMax(200, qRound(contPageWidthBefore * pdfDpr)));
         QTest::keyClick(window, '[');
         QTRY_VERIFY(!window->property("showTree").toBool());
         QTest::qWait(220);

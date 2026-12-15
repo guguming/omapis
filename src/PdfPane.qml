@@ -67,8 +67,8 @@ Rectangle {
 
     color: root.canvasColor
 
-    function quantizeRenderWidth(px) {
-        return Math.max(256, Math.ceil(px / 64) * 64)
+    function snapPixel(val) {
+        return Math.round(val * root.dpr) / root.dpr
     }
 
     function currentFitWidth() {
@@ -115,7 +115,7 @@ Rectangle {
             singlePageFlick.cancelFlick()
             if (alignBottom) {
                 Qt.callLater(function() {
-                    singlePageFlick.contentY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
+                    singlePageFlick.contentY = root.snapPixel(Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height))
                 })
             } else {
                 singlePageFlick.contentY = 0
@@ -140,7 +140,7 @@ Rectangle {
                 const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
                 if (maxY > 0) {
                     const desired = singleSheet.y + yRatio * singleSheet.height - singlePageFlick.height * 0.35
-                    singlePageFlick.contentY = Math.max(0, Math.min(maxY, desired))
+                    singlePageFlick.contentY = root.snapPixel(Math.max(0, Math.min(maxY, desired)))
                 }
             } else {
                 pdfList.positionViewAtIndex(clamped, ListView.Beginning)
@@ -149,7 +149,7 @@ Rectangle {
                 if (offset > 0) {
                     const minY = pdfList.originY - pdfList.topMargin
                     const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
-                    pdfList.contentY = Math.max(minY, Math.min(maxY, pdfList.contentY + offset))
+                    pdfList.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, pdfList.contentY + offset)))
                 }
             }
         })
@@ -217,7 +217,7 @@ Rectangle {
                     const minY = pdfList.originY - pdfList.topMargin
                     const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
                     const desired = centerRatio * pdfList.contentHeight - pdfList.height * 0.5
-                    pdfList.contentY = Math.max(minY, Math.min(maxY, desired))
+                    pdfList.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, desired)))
                 }
             })
         }
@@ -251,13 +251,13 @@ Rectangle {
         if (deltaY !== 0) {
             const minY = flick.originY - flick.topMargin
             const maxY = Math.max(minY, flick.originY + flick.contentHeight - flick.height + flick.bottomMargin)
-            flick.contentY = Math.max(minY, Math.min(maxY, flick.contentY - deltaY))
+            flick.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, flick.contentY - deltaY)))
         }
         const deltaX = d.x
         if (deltaX !== 0 && flick.contentWidth > flick.width) {
             const minX = flick.originX - flick.leftMargin
             const maxX = Math.max(minX, flick.originX + flick.contentWidth - flick.width + flick.rightMargin)
-            flick.contentX = Math.max(minX, Math.min(maxX, flick.contentX - deltaX))
+            flick.contentX = root.snapPixel(Math.max(minX, Math.min(maxX, flick.contentX - deltaX)))
         }
         event.accepted = true
     }
@@ -378,7 +378,7 @@ Rectangle {
             }
             const minY = pdfList.originY - pdfList.topMargin
             const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
-            pdfList.contentY = Math.max(minY, Math.min(maxY, pdfList.contentY + pixels))
+            pdfList.contentY = root.snapPixel(Math.max(minY, Math.min(maxY, pdfList.contentY + pixels)))
         } else {
             const maxInfoY = Math.max(0, infoFlick.contentHeight - infoFlick.height)
             infoFlick.contentY = Math.max(0, Math.min(maxInfoY, infoFlick.contentY + pixels))
@@ -951,6 +951,11 @@ Rectangle {
                         root.currentPage = idx
                 }
 
+                onMovementEnded: {
+                    contentY = root.snapPixel(contentY)
+                    contentX = root.snapPixel(contentX)
+                }
+
                 // In wide/fullscreen windows, cap auto-fit width to a comfortable reading
                 // proportion so side margins remain stable when resizing the PDF pane.
                 readonly property real availW: Math.max(240, width - 32)
@@ -965,7 +970,7 @@ Rectangle {
                     const target = Math.max(200, Math.round(anchor * root.zoom))
                     return root.zoom <= 1.0 ? Math.min(target, Math.round(availW)) : target
                 }
-                readonly property int desiredRenderWidth: root.quantizeRenderWidth(pageWidth * root.dpr)
+                readonly property int desiredRenderWidth: Math.max(200, Math.round(pageWidth * root.dpr))
                 property int renderWidth: 0
 
                 onVisibleChanged: {
@@ -1078,6 +1083,11 @@ Rectangle {
                 contentWidth: Math.max(width, singleSheet.width + 28)
                 contentHeight: Math.max(height, singleSheet.height + 28)
 
+                onMovementEnded: {
+                    contentY = root.snapPixel(contentY)
+                    contentX = root.snapPixel(contentX)
+                }
+
                 readonly property real pageRatio: (backend.pdfRevision > 0 && root.currentPage >= 0 && root.currentPage < backend.pdfPageCount)
                     ? backend.pdfPageRatio(root.currentPage)
                     : backend.pdfDefaultPageRatio
@@ -1092,7 +1102,7 @@ Rectangle {
                     return root.zoom <= 1.0 ? Math.min(target, Math.round(availW)) : target
                 }
                 readonly property int sheetHeight: Math.round(sheetWidth * pageRatio)
-                readonly property int desiredRenderWidth: root.quantizeRenderWidth(sheetWidth * root.dpr)
+                readonly property int desiredRenderWidth: Math.max(200, Math.round(sheetWidth * root.dpr))
                 property int renderWidth: 0
 
                 onVisibleChanged: {
