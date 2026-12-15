@@ -6,6 +6,7 @@ import "WheelDelta.js" as WheelDelta
 
 Rectangle {
     id: root
+    objectName: "pdfPane"
 
     required property bool active
     required property bool outlineVisible

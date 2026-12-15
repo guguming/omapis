@@ -1,6 +1,7 @@
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -12,9 +13,11 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <unistd.h>
 #include <atomic>
 #include <sqlite3.h>
 
@@ -165,6 +168,35 @@ bool createSampleDb(const QString &dbPath, const QString &paperDir) {
     const bool ok = insertDoc("id1", paperDir, doc1)
         && insertDoc("id2", paperDir, doc2)
         && insertDoc("id3", paperDir, doc3);
+    sqlite3_close(db);
+    return ok;
+}
+
+bool createSingleDocumentDb(const QString &dbPath, const QString &paperDir, const QString &papisId,
+                            const QString &docJson) {
+    sqlite3 *db = nullptr;
+    if (sqlite3_open(dbPath.toUtf8().constData(), &db) != SQLITE_OK)
+        return false;
+    const char *schema =
+        "CREATE TABLE documents ("
+        "  id INTEGER PRIMARY KEY,"
+        "  papis_id TEXT UNIQUE NOT NULL,"
+        "  doc_folder TEXT NOT NULL,"
+        "  doc JSON NOT NULL"
+        ");";
+    bool ok = sqlite3_exec(db, schema, nullptr, nullptr, nullptr) == SQLITE_OK;
+    if (ok) {
+        sqlite3_stmt *stmt = nullptr;
+        ok = sqlite3_prepare_v2(db, "INSERT INTO documents(papis_id, doc_folder, doc) VALUES(?, ?, ?)",
+                                -1, &stmt, nullptr) == SQLITE_OK;
+        if (ok) {
+            sqlite3_bind_text(stmt, 1, papisId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, paperDir.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, docJson.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+            ok = sqlite3_step(stmt) == SQLITE_DONE;
+        }
+        sqlite3_finalize(stmt);
+    }
     sqlite3_close(db);
     return ok;
 }
@@ -463,6 +495,237 @@ private slots:
         const QVariantMap st = reopened.paperReadingState(QStringLiteral("id1"));
         QCOMPARE(st.value(QStringLiteral("page")).toInt(), 2);
         QVERIFY(qAbs(st.value(QStringLiteral("zoom")).toDouble() - 1.35) < 0.01);
+    }
+
+    void readingStateStorageKeepsDocumentKeysIsolated() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 3));
+        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 2));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
+        const QString statePath = dir.filePath("reading_state.json");
+        QVERIFY(createSampleDb(dbPath, dir.path()));
+
+        {
+            Backend first(nullptr, dbPath, pinsPath, journalsPath, nullptr, statePath);
+            QTRY_COMPARE(first.totalCount(), 3);
+            first.savePaperReadingState(QStringLiteral("id1"), 2, 1.35);
+            first.savePaperReadingState(QStringLiteral("id1|supp.pdf"), 1, 0.8);
+            first.savePaperReadingState(QStringLiteral("id2"), 0, 1.0);
+        }
+        QVERIFY(QFileInfo::exists(statePath));
+
+        Backend reopened(nullptr, dbPath, pinsPath, journalsPath, nullptr, statePath);
+        QTRY_COMPARE(reopened.totalCount(), 3);
+        const QVariantMap primary = reopened.paperReadingState(QStringLiteral("id1"));
+        QCOMPARE(primary.value(QStringLiteral("page")).toInt(), 2);
+        QVERIFY(qAbs(primary.value(QStringLiteral("zoom")).toDouble() - 1.35) < 0.01);
+        const QVariantMap supplemental = reopened.paperReadingState(QStringLiteral("id1|supp.pdf"));
+        QCOMPARE(supplemental.value(QStringLiteral("page")).toInt(), 1);
+        QVERIFY(qAbs(supplemental.value(QStringLiteral("zoom")).toDouble() - 0.8) < 0.01);
+        const QVariantMap secondPaper = reopened.paperReadingState(QStringLiteral("id2"));
+        QCOMPARE(secondPaper.value(QStringLiteral("page")).toInt(), 0);
+        QVERIFY(qAbs(secondPaper.value(QStringLiteral("zoom")).toDouble() - 1.0) < 0.01);
+        QVERIFY(reopened.paperReadingState(QStringLiteral("missing")).isEmpty());
+    }
+
+    void readingStateKeyDerivesExistingDocumentKeyBoundaries() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 2));
+        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 1));
+        QVERIFY(QDir().mkpath(dir.filePath("a")));
+        QVERIFY(QDir().mkpath(dir.filePath("b")));
+        QVERIFY(writeMinimalPdf(dir.filePath("a/chapter.pdf"), 1));
+        QVERIFY(writeMinimalPdf(dir.filePath("b/chapter.pdf"), 1));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
+        const QString docJson = QStringLiteral(R"({
+            "type": "article",
+            "title": "Key Derivation Test",
+            "author": "Tester",
+            "year": "2024",
+            "ref": "Tester_2024",
+            "files": ["sample.pdf", "supp.pdf", "a/chapter.pdf", "b/chapter.pdf"]
+        })");
+        QVERIFY(createSingleDocumentDb(dbPath, dir.path(), QStringLiteral("id1"), docJson));
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        auto pdfStore = std::make_shared<PdfStore>();
+        Backend backend(pdfStore, dbPath, pinsPath, journalsPath);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("pdf"), new PdfImageProvider(pdfStore));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QTRY_COMPARE(backend.pdfPageCount(), 2);
+        auto *pdfPane = window->findChild<QQuickItem *>("pdfPane");
+        QVERIFY(pdfPane);
+        auto stateKey = [&]() {
+            QVariant result;
+            const bool invoked = QMetaObject::invokeMethod(
+                pdfPane, "readingStateKey", Q_RETURN_ARG(QVariant, result));
+            return invoked ? result.toString() : QString();
+        };
+
+        const QString papisId = backend.currentPaper().value(QStringLiteral("papisId")).toString();
+        QCOMPARE(papisId, QStringLiteral("id1"));
+        const QString primaryPath = backend.currentPaper().value(QStringLiteral("pdfPath")).toString();
+        QCOMPARE(backend.activeFilePath(), primaryPath);
+        QCOMPARE(stateKey(), papisId);
+        QCOMPARE(stateKey(), QStringLiteral("id1"));
+
+        QStringList files;
+        for (const QVariant &entry : backend.currentPaper().value(QStringLiteral("files")).toList())
+            files << entry.toMap().value(QStringLiteral("path")).toString();
+        QString suppPath;
+        QString chapterAPath;
+        QString chapterBPath;
+        for (const QString &file : files) {
+            if (QFileInfo(file).fileName() == QStringLiteral("supp.pdf"))
+                suppPath = file;
+            else if (file.endsWith(QStringLiteral("/a/chapter.pdf")))
+                chapterAPath = file;
+            else if (file.endsWith(QStringLiteral("/b/chapter.pdf")))
+                chapterBPath = file;
+        }
+        QVERIFY(!suppPath.isEmpty());
+        QVERIFY(!chapterAPath.isEmpty());
+        QVERIFY(!chapterBPath.isEmpty());
+
+        QVERIFY(backend.selectPaperFile(suppPath));
+        QTRY_COMPARE(backend.pdfPageCount(), 1);
+        QCOMPARE(backend.activeFilePath(), suppPath);
+        QCOMPARE(stateKey(), QStringLiteral("id1|supp.pdf"));
+
+        QVERIFY(backend.selectPaperFile(chapterAPath));
+        QTRY_COMPARE(backend.pdfPageCount(), 1);
+        QCOMPARE(backend.activeFilePath(), chapterAPath);
+        const QString keyA = stateKey();
+        QCOMPARE(keyA, QStringLiteral("id1|a/chapter.pdf"));
+
+        QVERIFY(backend.selectPaperFile(chapterBPath));
+        QTRY_COMPARE(backend.pdfPageCount(), 1);
+        QCOMPARE(backend.activeFilePath(), chapterBPath);
+        const QString keyB = stateKey();
+        QCOMPARE(keyB, QStringLiteral("id1|b/chapter.pdf"));
+        QVERIFY(keyA != keyB);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void searchStateResetsOnlyWhenActiveFileChanges() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 3));
+        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 2));
+        QVERIFY(write(dir.filePath("notes.md"), "# Notes\n"));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
+        QVERIFY(createSampleDb(dbPath, dir.path()));
+
+        Backend backend(nullptr, dbPath, pinsPath, journalsPath);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QCOMPARE(backend.currentPaper().value(QStringLiteral("papisId")).toString(), QStringLiteral("id1"));
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+
+        backend.searchPdf(QStringLiteral("aerostatic"));
+        QTRY_COMPARE(backend.pdfSearchCount(), 3);
+        QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
+        QVERIFY(!backend.pdfSearchHighlights().isEmpty());
+
+        // Re-selecting the same paper must keep the active search state.
+        backend.selectPaper(backend.currentPaperIndex());
+        QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
+        QCOMPARE(backend.pdfSearchCount(), 3);
+        QCOMPARE(backend.pdfSearchCurrent(), 0);
+        QVERIFY(!backend.pdfSearchHighlights().isEmpty());
+
+        // Switching to another attachment of the same paper must clear search state.
+        QVERIFY(backend.selectPaperFile(dir.filePath("supp.pdf")));
+        QTRY_COMPARE(backend.pdfPageCount(), 2);
+        QVERIFY(backend.pdfSearchQuery().isEmpty());
+        QCOMPARE(backend.pdfSearchCount(), 0);
+        QCOMPARE(backend.pdfSearchCurrent(), -1);
+        QVERIFY(backend.pdfSearchHighlights().isEmpty());
+    }
+
+    void failedPersistenceWritesKeepExistingFilesIntact() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 1));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString journalsPath = dir.filePath("journals.json");
+        QVERIFY(createSampleDb(dbPath, dir.path()));
+
+        // Parent path is a regular file: save targets cannot be created and must not crash.
+        const QString blocker = dir.filePath("blocker");
+        QVERIFY(write(blocker, "regular file"));
+        {
+            Backend backend(nullptr, dbPath, blocker + QStringLiteral("/pins.json"), journalsPath, nullptr,
+                            blocker + QStringLiteral("/reading_state.json"));
+            QTRY_COMPARE(backend.totalCount(), 3);
+            backend.togglePin(QStringLiteral("id2"));
+            backend.savePaperReadingState(QStringLiteral("id1"), 3, 1.4);
+            QTest::qWait(500);
+        }
+        QFile blocked(blocker);
+        QVERIFY(blocked.open(QIODevice::ReadOnly));
+        QCOMPARE(blocked.readAll(), QByteArray("regular file"));
+    }
+
+    void readOnlyPersistenceDirectoryPreservesExistingFiles() {
+        if (::geteuid() == 0)
+            QSKIP("Read-only directory write check requires a non-root user");
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 1));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString journalsPath = dir.filePath("journals.json");
+        QVERIFY(createSampleDb(dbPath, dir.path()));
+
+        const QString readOnlyDir = dir.filePath("readonly");
+        QVERIFY(QDir().mkpath(readOnlyDir));
+        const QString pinsPath = readOnlyDir + QStringLiteral("/pins.json");
+        const QString statePath = readOnlyDir + QStringLiteral("/reading_state.json");
+        const QByteArray pinsBefore = "[\n    \"id1\"\n]\n";
+        const QByteArray stateBefore =
+            "{\"singlePageMode\":false,\"papers\":{\"id1\":{\"page\":1,\"zoom\":1,\"ts\":1}}}";
+        QVERIFY(write(pinsPath, pinsBefore));
+        QVERIFY(write(statePath, stateBefore));
+        const QFile::Permissions originalPermissions = QFile::permissions(readOnlyDir);
+        QVERIFY(QFile::setPermissions(readOnlyDir, QFile::ReadOwner | QFile::ExeOwner));
+        const auto restorePermissions = qScopeGuard([&] {
+            QFile::setPermissions(readOnlyDir, originalPermissions);
+        });
+        {
+            Backend backend(nullptr, dbPath, pinsPath, journalsPath, nullptr, statePath);
+            QTRY_COMPARE(backend.totalCount(), 3);
+            backend.togglePin(QStringLiteral("id2"));
+            backend.savePaperReadingState(QStringLiteral("id1"), 3, 1.4);
+            QTest::qWait(500);
+        }
+        QFile pinsAfter(pinsPath);
+        QVERIFY(pinsAfter.open(QIODevice::ReadOnly));
+        QCOMPARE(pinsAfter.readAll(), pinsBefore);
+        QFile stateAfter(statePath);
+        QVERIFY(stateAfter.open(QIODevice::ReadOnly));
+        QCOMPARE(stateAfter.readAll(), stateBefore);
     }
 
     void pdfStoreLabelsAndSearch() {
@@ -805,7 +1068,7 @@ private slots:
         auto *singleView = window->findChild<QQuickItem *>("singlePdfView");
         auto *pdfView = window->findChild<QQuickItem *>("pdfView");
         QVERIFY(singleView && pdfView);
-        QQuickItem *pdfPane = singleView->parentItem()->parentItem()->parentItem();
+        QQuickItem *pdfPane = window->findChild<QQuickItem *>("pdfPane");
         QVERIFY(pdfPane);
 
         QTest::keyClick(window, 'v');
