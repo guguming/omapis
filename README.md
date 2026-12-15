@@ -31,6 +31,16 @@ A minimal, keyboard-first literature browser for [Papis](https://github.com/papi
 
 ## Build & Install
 
+On Arch/Omarchy, install the build and runtime dependencies:
+
+```bash
+sudo pacman -S --needed base-devel cmake pkgconf qt6-base qt6-declarative qt6-svg qt6-webengine sqlite
+```
+
+`qt6-webengine` provides Qt PDF (`Qt6::Pdf`) on Arch; `qt6-svg` supplies the SVG icon engine at runtime.
+
+Then build, test, and install:
+
 ```bash
 ./bin/build
 ./bin/test
