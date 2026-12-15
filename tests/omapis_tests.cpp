@@ -34,19 +34,32 @@ int lines(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
 
-// Writes a minimal, valid 1-page PDF containing searchable text ("Aerostatic Bearing").
-bool writeMinimalPdf(const QString &path) {
-    const QByteArray stream = "BT /F1 14 Tf 72 720 Td (Aerostatic Bearing Test) Tj ET\n";
+// Writes a minimal, valid multi-page PDF containing searchable text ("Aerostatic Bearing").
+bool writeMinimalPdf(const QString &path, int pageCount = 1) {
     QByteArray pdf = "%PDF-1.4\n";
     QList<qsizetype> offsets;
     auto addObj = [&](const QByteArray &body) {
         offsets << pdf.size();
         pdf += QByteArray::number(offsets.size()) + " 0 obj\n" + body + "\nendobj\n";
     };
+    const int fontObj = 3 + pageCount * 2;
+    QByteArray kids;
+    for (int i = 0; i < pageCount; ++i) {
+        if (i > 0)
+            kids += ' ';
+        kids += QByteArray::number(3 + i * 2) + " 0 R";
+    }
     addObj("<< /Type /Catalog /Pages 2 0 R >>");
-    addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
-    addObj("<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream");
+    addObj("<< /Type /Pages /Kids [" + kids + "] /Count " + QByteArray::number(pageCount) + " >>");
+    for (int i = 0; i < pageCount; ++i) {
+        const int contentObj = 4 + i * 2;
+        const QByteArray stream = "BT /F1 14 Tf 72 720 Td (Aerostatic Bearing Test Page "
+                                  + QByteArray::number(i + 1) + ") Tj ET\n";
+        addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 "
+               + QByteArray::number(fontObj) + " 0 R >> >> /Contents "
+               + QByteArray::number(contentObj) + " 0 R >>");
+        addObj("<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream");
+    }
     addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
 
     const qsizetype xrefPos = pdf.size();
@@ -541,7 +554,7 @@ private slots:
 
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir dir;
-        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf")));
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 3));
         const QString dbPath = dir.filePath("test.sqlite");
         const QString pinsPath = dir.filePath("pins.json");
         const QString journalsPath = dir.filePath("journals.json");
@@ -573,7 +586,43 @@ private slots:
 
         QTRY_COMPARE(backend.totalCount(), 3);
         QCOMPARE(backend.currentPaperIndex(), 0);
-        QTRY_COMPARE(backend.pdfPageCount(), 1);
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+
+        // Single-page mode: test mouse wheel flipping, Ctrl+wheel zoom, and keyboard flipping.
+        auto *singleView = window->findChild<QQuickItem *>("singlePdfView");
+        auto *pdfView = window->findChild<QQuickItem *>("pdfView");
+        QVERIFY(singleView && pdfView);
+        QQuickItem *pdfPane = singleView->parentItem()->parentItem()->parentItem();
+        QVERIFY(pdfPane);
+
+        QTest::keyClick(window, 'v');
+        QTRY_VERIFY(singleView->isVisible());
+        QCOMPARE(pdfPane->property("currentPage").toInt(), 0);
+
+        auto sendWheel = [&](QQuickItem *target, int angleY, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            const QPointF center = target->mapToScene(QPointF(target->width() / 2.0, target->height() / 2.0));
+            QWheelEvent ev(center, window->mapToGlobal(center.toPoint()), QPoint(0, 0),
+                           QPoint(0, angleY), Qt::NoButton, mods, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+
+        sendWheel(singleView, -120);
+        QCOMPARE(pdfPane->property("currentPage").toInt(), 1);
+        sendWheel(singleView, -120);
+        QCOMPARE(pdfPane->property("currentPage").toInt(), 2);
+        sendWheel(singleView, 120);
+        QCOMPARE(pdfPane->property("currentPage").toInt(), 1);
+
+        // Ctrl+wheel zooms in and out.
+        const double zoomBefore = pdfPane->property("zoom").toDouble();
+        sendWheel(singleView, 120, Qt::ControlModifier);
+        QVERIFY(pdfPane->property("zoom").toDouble() > zoomBefore);
+        sendWheel(singleView, -120, Qt::ControlModifier);
+        QVERIFY(qAbs(pdfPane->property("zoom").toDouble() - zoomBefore) < 0.05);
+
+        // Return to continuous mode and page 0.
+        QTest::keyClick(window, 'v');
+        QTRY_VERIFY(pdfView->isVisible());
 
         // Down moves selection; 'p' pins current paper; 't' opens outline; ']' hides & restores right group remembering outline.
         QTest::keyClick(window, Qt::Key_Down);
@@ -581,9 +630,25 @@ private slots:
         QTest::keyClick(window, 'p');
         QVERIFY(backend.currentPaper().value("pinned").toBool());
 
+        // Verify Pane 1 and Pane 3 toggle buttons keep identical screen coordinates when toggled.
+        auto *collapseTreeBtn = window->findChild<QQuickItem *>("collapseTreeButton");
+        auto *expandTreeBtn = window->findChild<QQuickItem *>("expandTreeButton");
+        auto *collapseOutlineBtn = window->findChild<QQuickItem *>("collapseOutlineButton");
+        auto *expandOutlineBtn = window->findChild<QQuickItem *>("expandOutlineButton");
+        QVERIFY(collapseTreeBtn && expandTreeBtn && collapseOutlineBtn && expandOutlineBtn);
+
+        QTRY_VERIFY(collapseTreeBtn->width() > 0 && expandOutlineBtn->width() > 0);
+        const QPointF treePosShown = collapseTreeBtn->mapToScene(QPointF(0, 0));
+        const QPointF outlinePosHidden = expandOutlineBtn->mapToScene(QPointF(0, 0));
+
         QVERIFY(!window->property("showOutline").toBool());
         QTest::keyClick(window, 't');
         QVERIFY(window->property("showOutline").toBool());
+        QTRY_VERIFY(collapseOutlineBtn->isVisible() && collapseOutlineBtn->width() > 0);
+        const QPointF outlinePosShown = collapseOutlineBtn->mapToScene(QPointF(0, 0));
+        QCOMPARE(qRound(outlinePosShown.x()), qRound(outlinePosHidden.x()));
+        QCOMPARE(qRound(outlinePosShown.y()), qRound(outlinePosHidden.y()));
+
         QTest::keyClick(window, ']');
         QVERIFY(!window->property("showPreview").toBool());
         QVERIFY(window->property("showOutline").toBool());
@@ -591,9 +656,13 @@ private slots:
         QVERIFY(window->property("showPreview").toBool());
         QVERIFY(window->property("showOutline").toBool());
 
-        // '[' hides and restores left tree pane.
+        // '[' hides and restores left tree pane, keeping the toggle button stationary.
         QTest::keyClick(window, '[');
         QVERIFY(!window->property("showTree").toBool());
+        QTRY_VERIFY(expandTreeBtn->isVisible() && expandTreeBtn->width() > 0);
+        const QPointF treePosHidden = expandTreeBtn->mapToScene(QPointF(0, 0));
+        QCOMPARE(qRound(treePosHidden.x()), qRound(treePosShown.x()));
+        QCOMPARE(qRound(treePosHidden.y()), qRound(treePosShown.y()));
         QTest::keyClick(window, '[');
         QVERIFY(window->property("showTree").toBool());
 
@@ -605,6 +674,10 @@ private slots:
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_F1);
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());

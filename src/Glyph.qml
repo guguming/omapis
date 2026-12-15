@@ -86,6 +86,10 @@ Item {
             return "<path d='M5 11L9 7L13 11' stroke='" + col + "' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/>"
         case "chevron-down":
             return "<path d='M5 7L9 11L13 7' stroke='" + col + "' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/>"
+        case "chevron-left":
+            return "<path d='M11 5L7 9L11 13' stroke='" + col + "' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/>"
+        case "chevron-right":
+            return "<path d='M7 5L11 9L7 13' stroke='" + col + "' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/>"
         case "close":
             return "<path d='M5 5L13 13M13 5L5 13' stroke='" + col + "' stroke-width='1.45' stroke-linecap='round'/>"
         default:
@@ -95,11 +99,14 @@ Item {
 
     Image {
         anchors.fill: parent
-        sourceSize.width: Math.max(16, Math.round(root.iconSize * Screen.devicePixelRatio))
-        sourceSize.height: Math.max(16, Math.round(root.iconSize * Screen.devicePixelRatio))
+        readonly property real dpr: (Window.window && Window.window.devicePixelRatio > 0)
+            ? Window.window.devicePixelRatio
+            : Math.max(1.0, Screen.devicePixelRatio)
+        sourceSize.width: Math.max(1, Math.round(root.iconSize * dpr))
+        sourceSize.height: Math.max(1, Math.round(root.iconSize * dpr))
         fillMode: Image.PreserveAspectFit
         smooth: true
-        mipmap: true
+        mipmap: false
         source: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none'>"
               + root.svgBody(root.name, root.hexColor(root.color))
               + "</svg>"

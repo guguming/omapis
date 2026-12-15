@@ -65,7 +65,7 @@ Rectangle {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: root.treeCollapsed ? 6 : 10
+                anchors.leftMargin: root.treeCollapsed ? 8 : 10
                 anchors.rightMargin: 8
                 spacing: 5
 
@@ -274,6 +274,21 @@ Rectangle {
                 spacing: 2
                 model: backend.papersModel
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                WheelHandler {
+                    onWheel: function(event) {
+                        paperList.cancelFlick()
+                        const deltaY = event.pixelDelta.y !== 0
+                            ? event.pixelDelta.y * 1.3
+                            : (event.angleDelta.y / 120.0) * 150
+                        if (deltaY !== 0) {
+                            const minY = paperList.originY - paperList.topMargin
+                            const maxY = Math.max(minY, paperList.originY + paperList.contentHeight - paperList.height + paperList.bottomMargin)
+                            paperList.contentY = Math.max(minY, Math.min(maxY, paperList.contentY - deltaY))
+                        }
+                        event.accepted = true
+                    }
+                }
 
                 delegate: Item {
                     id: rowWrapper

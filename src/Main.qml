@@ -69,6 +69,7 @@ ApplicationWindow {
 
     // Keyboard shortcuts (single-key bindings stay off while any text field or help popup is open).
     Shortcut { sequence: "?"; enabled: !docListPane.searchFocused && !pdfPane.inputFocused; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "F1"; enabled: !docListPane.searchFocused && !pdfPane.inputFocused; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: docListPane.focusSearch() }
@@ -162,6 +163,7 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "Space"; enabled: !win.typing && win.showPreview; onActivated: pdfPane.scrollPage(1) }
+    Shortcut { sequence: "Shift+Space"; enabled: !win.typing && win.showPreview; onActivated: pdfPane.scrollPage(-1) }
     Shortcut { sequence: "PgDown"; enabled: !win.typing && win.showPreview; onActivated: pdfPane.scrollPage(1) }
     Shortcut { sequence: "PgUp"; enabled: !win.typing && win.showPreview; onActivated: pdfPane.scrollPage(-1) }
     Shortcut {

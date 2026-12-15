@@ -34,6 +34,7 @@ Backend::Backend(std::shared_ptr<PdfStore> pdfStore,
       m_libraryDir(PapisDb::resolveLibraryDir()) {
     m_papersModel.setPapers(&m_allPapers);
     m_workPool.setMaxThreadCount(2);
+    m_prefetchPool.setMaxThreadCount(1);
 
     loadPins();
     discoverExternalApps();
@@ -57,7 +58,9 @@ Backend::~Backend() {
     if (m_pdfSearchCancel)
         m_pdfSearchCancel->store(true, std::memory_order_relaxed);
     m_pdfStore->bumpRevision();
+    m_prefetchPool.clear();
     m_workPool.clear();
+    m_prefetchPool.waitForDone(2000);
     m_workPool.waitForDone(2000);
 }
 
@@ -357,6 +360,7 @@ void Backend::selectPaper(int row) {
 
 void Backend::loadCurrentPdf() {
     const int revision = m_pdfStore->bumpRevision();
+    m_prefetchPool.clear();
     m_pdfRevision = revision;
     m_pdfPageCount = 0;
     m_pdfPageRatios.clear();
@@ -432,6 +436,20 @@ int Backend::resolvePageInput(const QString &input) const {
         return std::min(m_pdfPageCount - 1, physical - 1);
 
     return -1;
+}
+
+void Backend::prefetchPdfPage(int pageIndex, int targetWidth) {
+    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount || targetWidth <= 0)
+        return;
+    const int rev = m_pdfRevision;
+    if (m_pdfStore->isCached(rev, pageIndex, targetWidth))
+        return;
+    auto store = m_pdfStore;
+    m_prefetchPool.start([store, rev, pageIndex, targetWidth] {
+        if (store->currentRevision() != rev || store->isCached(rev, pageIndex, targetWidth))
+            return;
+        store->renderPage(rev, pageIndex, targetWidth);
+    }, -1);
 }
 
 void Backend::searchPdf(const QString &query) {

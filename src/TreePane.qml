@@ -147,6 +147,21 @@ Rectangle {
                 model: backend.collectionsModel
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+                WheelHandler {
+                    onWheel: function(event) {
+                        treeList.cancelFlick()
+                        const deltaY = event.pixelDelta.y !== 0
+                            ? event.pixelDelta.y * 1.3
+                            : (event.angleDelta.y / 120.0) * 110
+                        if (deltaY !== 0) {
+                            const minY = treeList.originY - treeList.topMargin
+                            const maxY = Math.max(minY, treeList.originY + treeList.contentHeight - treeList.height + treeList.bottomMargin)
+                            treeList.contentY = Math.max(minY, Math.min(maxY, treeList.contentY - deltaY))
+                        }
+                        event.accepted = true
+                    }
+                }
+
                 delegate: Rectangle {
                     id: rowRect
                     required property int index

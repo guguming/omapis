@@ -39,6 +39,9 @@ int main(int argc, char *argv[]) {
     parser.process(app);
 
     QQuickStyle::setStyle("Material");
+    // Use native FreeType/HarfBuzz hinted text instead of Qt's distance-field
+    // shader, which looks hazy at 1x (96 DPI) and especially on CJK glyphs.
+    QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
 
     // Installed before anything is translated, and every qsTr() binding is
     // re-evaluated when the Omarchy language changes.

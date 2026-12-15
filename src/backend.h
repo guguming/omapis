@@ -110,6 +110,8 @@ public:
 
     // Logical page label lookup (matches PDF page label first, then 1-based physical page).
     Q_INVOKABLE int resolvePageInput(const QString &input) const;
+    // Warms the PDF page cache in the background for snappy single-page flips and scrolling.
+    Q_INVOKABLE void prefetchPdfPage(int pageIndex, int targetWidth);
 
     // In-PDF text search.
     Q_INVOKABLE void searchPdf(const QString &query);
@@ -191,4 +193,5 @@ private:
     QFileSystemWatcher m_watcher;
     QTimer m_reloadDebounce;
     QThreadPool m_workPool;
+    QThreadPool m_prefetchPool;
 };

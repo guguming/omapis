@@ -20,25 +20,16 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Top bar: "Outline" label on the left, collapse button on the right.
+        // Top bar: collapse button on the left (stationary with PdfPane's expand button), "Outline" label on the right.
         Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 38
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 8
+                anchors.leftMargin: 8
+                anchors.rightMargin: 12
                 spacing: 6
-
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Outline")
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    color: root.mutedColor
-                    elide: Text.ElideRight
-                }
 
                 Rectangle {
                     objectName: "collapseOutlineButton"
@@ -63,6 +54,16 @@ Rectangle {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.collapseRequested()
                     }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Label {
+                    text: qsTr("Outline")
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    color: root.mutedColor
+                    elide: Text.ElideRight
                 }
             }
 
@@ -92,6 +93,21 @@ Rectangle {
                 spacing: 1
                 model: backend.pdfOutline
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                WheelHandler {
+                    onWheel: function(event) {
+                        outlineList.cancelFlick()
+                        const deltaY = event.pixelDelta.y !== 0
+                            ? event.pixelDelta.y * 1.3
+                            : (event.angleDelta.y / 120.0) * 110
+                        if (deltaY !== 0) {
+                            const minY = outlineList.originY - outlineList.topMargin
+                            const maxY = Math.max(minY, outlineList.originY + outlineList.contentHeight - outlineList.height + outlineList.bottomMargin)
+                            outlineList.contentY = Math.max(minY, Math.min(maxY, outlineList.contentY - deltaY))
+                        }
+                        event.accepted = true
+                    }
+                }
 
                 delegate: Rectangle {
                     id: entryRect

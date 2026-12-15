@@ -12,6 +12,7 @@
 #include <QVector>
 #include <atomic>
 #include <memory>
+#include <vector>
 
 namespace Poppler {
 class Document;
@@ -62,6 +63,9 @@ public:
     // Returns a null QImage if cancelled or if `revision` is stale.
     QImage renderPage(int revision, int pageIndex, int targetWidth);
 
+    // Returns true if the exact (revision, pageIndex, targetWidth) bitmap is already cached.
+    bool isCached(int revision, int pageIndex, int targetWidth) const;
+
     // Searches text across all pages of the currently loaded PDF (case-insensitive),
     // returning normalized [0, 1] bounding rectangles per hit.
     QVector<PdfSearchHit> searchDocument(int revision, const QString &query,
@@ -80,14 +84,14 @@ private:
     mutable QMutex m_mutex;
     int m_revision = 0;
     QString m_loadedPath;
-    std::unique_ptr<Poppler::Document> m_doc;
+    std::vector<std::unique_ptr<Poppler::Document>> m_docPool;
     QList<QSizeF> m_pageSizes;
 
     struct CacheEntry {
         CacheKey key;
         QImage image;
     };
-    QList<CacheEntry> m_cache; // Most-recently-used at the back; capped at 16 pages.
+    QList<CacheEntry> m_cache; // Most-recently-used at the back; capped at 32 pages.
 };
 
 // Serves `image://pdf/<revision>/<pageIndex>/<width>` asynchronously on a

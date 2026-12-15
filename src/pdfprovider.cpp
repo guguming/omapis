@@ -3,17 +3,28 @@
 #include <QFileInfo>
 #include <QRunnable>
 #include <QStringList>
+#include <QThread>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <poppler-link.h>
 #include <poppler-qt6.h>
 
 namespace {
 
-constexpr int MaxCachedPages = 16;
+constexpr int MaxCachedPages = 32;
+constexpr int MaxDocPoolSize = 4;
 constexpr int MinRenderWidth = 200;
-constexpr int MaxRenderWidth = 2400;
+constexpr int MaxRenderWidth = 4096;
 constexpr int MaxSearchHits = 2000;
+
+void configureRenderHints(Poppler::Document &doc) {
+    doc.setRenderHint(Poppler::Document::Antialiasing, true);
+    doc.setRenderHint(Poppler::Document::TextAntialiasing, true);
+    doc.setRenderHint(Poppler::Document::TextHinting, true);
+    doc.setRenderHint(Poppler::Document::TextSlightHinting, true);
+    doc.setRenderHint(Poppler::Document::ThinLineShape, true);
+}
 
 class PdfPageResponse : public QQuickImageResponse {
 public:
@@ -22,7 +33,7 @@ public:
         : m_store(std::move(store)), m_revision(revision), m_pageIndex(pageIndex), m_width(width) {
         auto *task = new RenderTask(this);
         task->setAutoDelete(true);
-        pool->start(task);
+        pool->start(task, 1);
     }
 
     QQuickTextureFactory *textureFactory() const override {
@@ -39,7 +50,8 @@ private:
         explicit RenderTask(PdfPageResponse *response) : m_response(response) {}
 
         void run() override {
-            if (!m_response->m_cancelled.load(std::memory_order_relaxed)) {
+            if (!m_response->m_cancelled.load(std::memory_order_relaxed)
+                && m_response->m_store->currentRevision() == m_response->m_revision) {
                 QImage img = m_response->m_store->renderPage(
                     m_response->m_revision, m_response->m_pageIndex, m_response->m_width);
                 if (!m_response->m_cancelled.load(std::memory_order_relaxed)) {
@@ -107,6 +119,9 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
         return meta;
     }
 
+    if (currentRevision() != revision)
+        return meta;
+
     std::unique_ptr<Poppler::Document> doc = Poppler::Document::load(filePath);
     if (!doc) {
         meta.error = QStringLiteral("open_failed");
@@ -119,8 +134,7 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
         return meta;
     }
 
-    doc->setRenderHint(Poppler::Document::Antialiasing);
-    doc->setRenderHint(Poppler::Document::TextAntialiasing);
+    configureRenderHints(*doc);
 
     const int count = doc->numPages();
     QList<QSizeF> sizes;
@@ -129,6 +143,8 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
     meta.pageLabels.reserve(count);
 
     for (int i = 0; i < count; ++i) {
+        if ((i & 15) == 0 && currentRevision() != revision)
+            return meta;
         std::unique_ptr<Poppler::Page> page = doc->page(i);
         QSizeF sz = page ? page->pageSizeF() : QSizeF(595.0, 842.0);
         if (sz.width() <= 0.0 || sz.height() <= 0.0)
@@ -140,60 +156,138 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
     }
     meta.pageCount = count;
 
+    if (currentRevision() != revision)
+        return meta;
+
     const QVector<Poppler::OutlineItem> rawOutline = doc->outline();
     if (!rawOutline.isEmpty())
         collectOutline(rawOutline, 0, count, meta.outline);
 
-    QMutexLocker lock(&m_mutex);
-    if (revision != m_revision)
-        return meta;
+    std::vector<std::unique_ptr<Poppler::Document>> oldPool;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (revision != m_revision)
+            return meta;
 
-    m_doc = std::move(doc);
-    m_loadedPath = filePath;
-    m_pageSizes = std::move(sizes);
-    m_cache.clear();
+        oldPool = std::move(m_docPool);
+        m_docPool.clear();
+        m_docPool.push_back(std::move(doc));
+        m_loadedPath = filePath;
+        m_pageSizes = std::move(sizes);
+        m_cache.clear();
+    }
+    // Old Poppler handles are destroyed outside m_mutex.
+    oldPool.clear();
     return meta;
 }
 
 void PdfStore::clearDocument(int revision) {
+    std::vector<std::unique_ptr<Poppler::Document>> oldPool;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (revision != m_revision)
+            return;
+        oldPool = std::move(m_docPool);
+        m_docPool.clear();
+        m_loadedPath.clear();
+        m_pageSizes.clear();
+        m_cache.clear();
+    }
+    oldPool.clear();
+}
+
+bool PdfStore::isCached(int revision, int pageIndex, int targetWidth) const {
+    const int width = std::clamp(targetWidth, MinRenderWidth, MaxRenderWidth);
+    const CacheKey key{revision, pageIndex, width};
     QMutexLocker lock(&m_mutex);
     if (revision != m_revision)
-        return;
-    m_doc.reset();
-    m_loadedPath.clear();
-    m_pageSizes.clear();
-    m_cache.clear();
+        return false;
+    for (const CacheEntry &entry : m_cache) {
+        if (entry.key == key)
+            return true;
+    }
+    return false;
 }
 
 QImage PdfStore::renderPage(int revision, int pageIndex, int targetWidth) {
     const int width = std::clamp(targetWidth, MinRenderWidth, MaxRenderWidth);
     const CacheKey key{revision, pageIndex, width};
 
-    QMutexLocker lock(&m_mutex);
-    if (revision != m_revision || !m_doc || pageIndex < 0 || pageIndex >= m_pageSizes.size())
-        return {};
+    std::unique_ptr<Poppler::Document> doc;
+    QString filePath;
+    QSizeF pts;
 
-    for (int i = 0; i < m_cache.size(); ++i) {
-        if (m_cache[i].key == key) {
-            CacheEntry hit = m_cache.takeAt(i);
-            m_cache.push_back(hit);
-            return hit.image;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (revision != m_revision || m_loadedPath.isEmpty() || pageIndex < 0 || pageIndex >= m_pageSizes.size())
+            return {};
+
+        for (int i = 0; i < m_cache.size(); ++i) {
+            if (m_cache[i].key == key) {
+                CacheEntry hit = m_cache.takeAt(i);
+                m_cache.push_back(hit);
+                return hit.image;
+            }
+        }
+
+        pts = m_pageSizes[pageIndex];
+        if (!m_docPool.empty()) {
+            doc = std::move(m_docPool.back());
+            m_docPool.pop_back();
+        } else {
+            filePath = m_loadedPath;
         }
     }
 
-    std::unique_ptr<Poppler::Page> page = m_doc->page(pageIndex);
-    if (!page)
+    // Load an additional Poppler handle and render completely outside m_mutex
+    // so multiple pages render concurrently across CPU cores.
+    if (!doc) {
+        doc = Poppler::Document::load(filePath);
+        if (!doc || doc->isLocked())
+            return {};
+        configureRenderHints(*doc);
+    }
+
+    if (currentRevision() != revision)
         return {};
 
-    const QSizeF pts = m_pageSizes[pageIndex];
-    const double dpi = (pts.width() > 0.0) ? (static_cast<double>(width) * 72.0 / pts.width()) : 150.0;
-    QImage rendered = page->renderToImage(dpi, dpi);
-    if (rendered.isNull())
+    std::unique_ptr<Poppler::Page> page = doc->page(pageIndex);
+    if (!page) {
+        QMutexLocker lock(&m_mutex);
+        if (revision == m_revision && static_cast<int>(m_docPool.size()) < MaxDocPoolSize)
+            m_docPool.push_back(std::move(doc));
         return {};
+    }
 
-    if (m_cache.size() >= MaxCachedPages)
-        m_cache.removeFirst();
-    m_cache.push_back({key, rendered});
+    const double ratio = (pts.width() > 0.0) ? (pts.height() / pts.width()) : 1.414;
+    const int targetHeight = std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * ratio)));
+    const double dpiX = (pts.width() > 0.0) ? (static_cast<double>(width) * 72.0 / pts.width()) : 150.0;
+    const double dpiY = (pts.height() > 0.0) ? (static_cast<double>(targetHeight) * 72.0 / pts.height()) : dpiX;
+    QImage rendered = page->renderToImage(dpiX, dpiY);
+
+    {
+        QMutexLocker lock(&m_mutex);
+        if (revision != m_revision)
+            return {};
+        if (static_cast<int>(m_docPool.size()) < MaxDocPoolSize)
+            m_docPool.push_back(std::move(doc));
+        if (rendered.isNull())
+            return {};
+
+        bool alreadyCached = false;
+        for (int i = 0; i < m_cache.size(); ++i) {
+            if (m_cache[i].key == key) {
+                alreadyCached = true;
+                break;
+            }
+        }
+        if (!alreadyCached) {
+            if (m_cache.size() >= MaxCachedPages)
+                m_cache.removeFirst();
+            m_cache.push_back({key, rendered});
+        }
+    }
+
     return rendered;
 }
 
@@ -204,26 +298,39 @@ QVector<PdfSearchHit> PdfStore::searchDocument(int revision, const QString &quer
     if (needle.isEmpty())
         return hits;
 
-    int pageCount = 0;
+    std::unique_ptr<Poppler::Document> doc;
+    QString filePath;
+    QList<QSizeF> pageSizes;
     {
         QMutexLocker lock(&m_mutex);
-        if (revision != m_revision || !m_doc)
+        if (revision != m_revision || m_loadedPath.isEmpty())
             return hits;
-        pageCount = m_pageSizes.size();
+        pageSizes = m_pageSizes;
+        if (!m_docPool.empty()) {
+            doc = std::move(m_docPool.back());
+            m_docPool.pop_back();
+        } else {
+            filePath = m_loadedPath;
+        }
     }
 
-    for (int i = 0; i < pageCount; ++i) {
-        if (cancelled.load(std::memory_order_relaxed))
-            return {};
+    if (!doc) {
+        doc = Poppler::Document::load(filePath);
+        if (!doc || doc->isLocked())
+            return hits;
+        configureRenderHints(*doc);
+    }
 
-        QMutexLocker lock(&m_mutex);
-        if (revision != m_revision || !m_doc || i >= m_pageSizes.size())
-            return {};
+    for (int i = 0; i < pageSizes.size(); ++i) {
+        if (cancelled.load(std::memory_order_relaxed) || currentRevision() != revision) {
+            hits.clear();
+            break;
+        }
 
-        std::unique_ptr<Poppler::Page> page = m_doc->page(i);
+        std::unique_ptr<Poppler::Page> page = doc->page(i);
         if (!page)
             continue;
-        const QSizeF pts = m_pageSizes[i];
+        const QSizeF pts = pageSizes[i];
         if (pts.width() <= 0.0 || pts.height() <= 0.0)
             continue;
 
@@ -237,15 +344,24 @@ QVector<PdfSearchHit> PdfStore::searchDocument(int revision, const QString &quer
             hit.h = std::clamp(r.height() / pts.height(), 0.0, 1.0 - hit.y);
             hits.push_back(hit);
             if (hits.size() >= MaxSearchHits)
-                return hits;
+                break;
         }
+        if (hits.size() >= MaxSearchHits)
+            break;
+    }
+
+    {
+        QMutexLocker lock(&m_mutex);
+        if (revision == m_revision && static_cast<int>(m_docPool.size()) < MaxDocPoolSize)
+            m_docPool.push_back(std::move(doc));
     }
 
     return hits;
 }
 
 PdfImageProvider::PdfImageProvider(std::shared_ptr<PdfStore> store) : m_store(std::move(store)) {
-    m_pool.setMaxThreadCount(1);
+    const int threads = std::clamp(QThread::idealThreadCount() / 2, 2, MaxDocPoolSize);
+    m_pool.setMaxThreadCount(threads);
 }
 
 PdfImageProvider::~PdfImageProvider() {

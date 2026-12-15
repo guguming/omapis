@@ -22,6 +22,11 @@ Rectangle {
     readonly property bool hasPaper: backend.currentPaperIndex >= 0
     readonly property bool hasPdf: hasPaper && Boolean(backend.currentPaper.hasPdf)
     readonly property bool showingPdf: hasPdf && !showInfo && backend.pdfErrorCode === ""
+    readonly property real dpr: (Window.window && Window.window.devicePixelRatio > 0)
+        ? Window.window.devicePixelRatio
+        : Math.max(1.0, Screen.devicePixelRatio)
+
+    property real singlePageWheelAccum: 0
 
     signal paneActivated()
     signal toggleOutlineRequested()
@@ -38,19 +43,29 @@ Rectangle {
         return String(idx + 1)
     }
 
-    function goToPage(pageIndex) {
+    function goToPage(pageIndex, alignBottom) {
         if (backend.pdfPageCount <= 0)
             return
         const clamped = Math.max(0, Math.min(backend.pdfPageCount - 1, pageIndex))
         root.currentPage = clamped
-        if (!root.singlePageMode)
+        if (root.singlePageMode) {
+            singlePageFlick.cancelFlick()
+            if (alignBottom) {
+                Qt.callLater(function() {
+                    singlePageFlick.contentY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
+                })
+            } else {
+                singlePageFlick.contentY = 0
+            }
+        } else {
             pdfList.positionViewAtIndex(clamped, ListView.Beginning)
+        }
     }
 
     function submitPageInput() {
         const target = backend.resolvePageInput(pageInput.text)
         if (target >= 0) {
-            root.goToPage(target)
+            root.goToPage(target, false)
         } else {
             pageInput.text = root.currentPageLabel()
         }
@@ -59,7 +74,10 @@ Rectangle {
 
     function toggleSinglePageMode() {
         root.singlePageMode = !root.singlePageMode
-        if (!root.singlePageMode) {
+        root.singlePageWheelAccum = 0
+        if (root.singlePageMode) {
+            singlePageFlick.contentY = 0
+        } else {
             Qt.callLater(function() {
                 pdfList.positionViewAtIndex(root.currentPage, ListView.Beginning)
             })
@@ -81,16 +99,78 @@ Rectangle {
         backend.clearPdfSearch()
     }
 
+    function applyZoom(targetZoom) {
+        const clamped = Math.max(0.5, Math.min(3.0, Math.round(targetZoom * 100) / 100))
+        if (Math.abs(clamped - root.zoom) < 0.001)
+            return
+        const keepContinuousScroll = root.showingPdf && !root.singlePageMode && pdfList.contentHeight > 0
+        const centerRatio = keepContinuousScroll
+            ? (pdfList.contentY + pdfList.height * 0.5) / pdfList.contentHeight
+            : 0
+        root.zoom = clamped
+        if (keepContinuousScroll) {
+            Qt.callLater(function() {
+                if (pdfList.contentHeight > 0) {
+                    const minY = pdfList.originY - pdfList.topMargin
+                    const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
+                    const desired = centerRatio * pdfList.contentHeight - pdfList.height * 0.5
+                    pdfList.contentY = Math.max(minY, Math.min(maxY, desired))
+                }
+            })
+        }
+    }
+
     function zoomIn() {
-        zoom = Math.min(2.5, Math.round((zoom + 0.15) * 100) / 100)
+        applyZoom(root.zoom + 0.15)
     }
 
     function zoomOut() {
-        zoom = Math.max(0.5, Math.round((zoom - 0.15) * 100) / 100)
+        applyZoom(root.zoom - 0.15)
+    }
+
+    function zoomByWheel(delta) {
+        if (delta === 0)
+            return
+        const steps = delta / 120.0
+        const factor = Math.pow(1.12, steps)
+        applyZoom(root.zoom * factor)
     }
 
     function resetZoom() {
-        zoom = 1.0
+        applyZoom(1.0)
+    }
+
+    function wheelScrollFlickable(flick, event, notchStep) {
+        flick.cancelFlick()
+        const deltaY = event.pixelDelta.y !== 0
+            ? event.pixelDelta.y * 1.4
+            : (event.angleDelta.y / 120.0) * notchStep
+        if (deltaY !== 0) {
+            const minY = flick.originY - flick.topMargin
+            const maxY = Math.max(minY, flick.originY + flick.contentHeight - flick.height + flick.bottomMargin)
+            flick.contentY = Math.max(minY, Math.min(maxY, flick.contentY - deltaY))
+        }
+        const deltaX = event.pixelDelta.x !== 0
+            ? event.pixelDelta.x * 1.4
+            : (event.angleDelta.x / 120.0) * notchStep
+        if (deltaX !== 0 && flick.contentWidth > flick.width) {
+            const minX = flick.originX - flick.leftMargin
+            const maxX = Math.max(minX, flick.originX + flick.contentWidth - flick.width + flick.rightMargin)
+            flick.contentX = Math.max(minX, Math.min(maxX, flick.contentX - deltaX))
+        }
+        event.accepted = true
+    }
+
+    function prefetchNeighbors() {
+        if (!root.showingPdf || backend.pdfRevision <= 0 || backend.pdfPageCount <= 1)
+            return
+        const rw = root.singlePageMode ? singlePageFlick.renderWidth : pdfList.renderWidth
+        if (rw <= 0)
+            return
+        if (root.currentPage + 1 < backend.pdfPageCount)
+            backend.prefetchPdfPage(root.currentPage + 1, rw)
+        if (root.currentPage - 1 >= 0)
+            backend.prefetchPdfPage(root.currentPage - 1, rw)
     }
 
     function scrollBy(pixels) {
@@ -99,8 +179,9 @@ Rectangle {
                 root.goToPage(root.currentPage + (pixels > 0 ? 1 : -1))
                 return
             }
-            const maxY = Math.max(0, pdfList.contentHeight - pdfList.height)
-            pdfList.contentY = Math.max(0, Math.min(maxY, pdfList.contentY + pixels))
+            const minY = pdfList.originY - pdfList.topMargin
+            const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
+            pdfList.contentY = Math.max(minY, Math.min(maxY, pdfList.contentY + pixels))
         } else {
             const maxInfoY = Math.max(0, infoFlick.contentHeight - infoFlick.height)
             infoFlick.contentY = Math.max(0, Math.min(maxInfoY, infoFlick.contentY + pixels))
@@ -119,9 +200,11 @@ Rectangle {
         target: backend
         function onPdfChanged() {
             root.currentPage = 0
-            pdfList.contentY = 0
+            root.singlePageWheelAccum = 0
+            pdfList.contentY = -pdfList.topMargin
             if (!pageInput.activeFocus)
                 pageInput.text = root.currentPageLabel()
+            Qt.callLater(root.prefetchNeighbors)
         }
         function onSelectionChanged() {
             infoFlick.contentY = 0
@@ -136,6 +219,7 @@ Rectangle {
     onCurrentPageChanged: {
         if (!pageInput.activeFocus)
             pageInput.text = root.currentPageLabel()
+        Qt.callLater(root.prefetchNeighbors)
     }
 
     ColumnLayout {
@@ -181,10 +265,37 @@ Rectangle {
                     }
                 }
 
-                // Editable logical page control: [ 5 ] / 13
+                // Editable logical page control with compact prev/next buttons: ‹ [ 5 ] / 13 ›
                 RowLayout {
                     visible: root.showingPdf && backend.pdfPageCount > 0
-                    spacing: 4
+                    spacing: 3
+
+                    Rectangle {
+                        objectName: "prevPageButton"
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 24
+                        radius: Math.min(4, theme.radius)
+                        color: prevPageHover.hovered && root.currentPage > 0
+                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                            : "transparent"
+                        HoverHandler { id: prevPageHover }
+                        Glyph {
+                            anchors.centerIn: parent
+                            name: "chevron-left"
+                            iconSize: 13
+                            color: root.mutedColor
+                            opacity: root.currentPage > 0 ? 1.0 : 0.35
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: root.currentPage > 0
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.paneActivated()
+                                root.goToPage(root.currentPage - 1, false)
+                            }
+                        }
+                    }
 
                     Rectangle {
                         Layout.preferredWidth: 42
@@ -210,10 +321,12 @@ Rectangle {
                             clip: true
                             text: root.currentPageLabel()
                             onActiveFocusChanged: {
-                                if (activeFocus)
+                                if (activeFocus) {
+                                    root.paneActivated()
                                     selectAll()
-                                else
+                                } else {
                                     text = root.currentPageLabel()
+                                }
                             }
                             Keys.onReturnPressed: root.submitPageInput()
                             Keys.onEnterPressed: root.submitPageInput()
@@ -228,6 +341,33 @@ Rectangle {
                         text: "/ " + backend.pdfPageCount
                         font.pixelSize: 11
                         color: root.mutedColor
+                    }
+
+                    Rectangle {
+                        objectName: "nextPageButton"
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 24
+                        radius: Math.min(4, theme.radius)
+                        color: nextPageHover.hovered && root.currentPage + 1 < backend.pdfPageCount
+                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                            : "transparent"
+                        HoverHandler { id: nextPageHover }
+                        Glyph {
+                            anchors.centerIn: parent
+                            name: "chevron-right"
+                            iconSize: 13
+                            color: root.mutedColor
+                            opacity: root.currentPage + 1 < backend.pdfPageCount ? 1.0 : 0.35
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: root.currentPage + 1 < backend.pdfPageCount
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.paneActivated()
+                                root.goToPage(root.currentPage + 1, false)
+                            }
+                        }
                     }
                 }
 
@@ -306,7 +446,10 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.toggleSinglePageMode()
+                        onClicked: {
+                            root.paneActivated()
+                            root.toggleSinglePageMode()
+                        }
                     }
                 }
 
@@ -536,7 +679,7 @@ Rectangle {
                 spacing: 12
                 topMargin: 14
                 bottomMargin: 18
-                cacheBuffer: 1400
+                cacheBuffer: 900
                 model: backend.pdfPageCount
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -548,11 +691,41 @@ Rectangle {
                         root.currentPage = idx
                 }
 
-                readonly property real pageWidth: Math.max(240, (width - 32) * root.zoom)
-                readonly property int renderWidth: Math.max(
-                    256,
-                    Math.round((pageWidth * Screen.devicePixelRatio) / 64) * 64
-                )
+                readonly property int pageWidth: Math.max(240, Math.round((width - 32) * root.zoom))
+                readonly property int desiredRenderWidth: Math.max(200, Math.round(pageWidth * root.dpr))
+                property int renderWidth: 0
+
+                onWidthChanged: {
+                    if (width > 0 && renderWidth === 0)
+                        renderWidth = desiredRenderWidth
+                }
+                onDesiredRenderWidthChanged: {
+                    if (width <= 0)
+                        return
+                    if (renderWidth === 0)
+                        renderWidth = desiredRenderWidth
+                    else
+                        pdfRenderDebounce.restart()
+                }
+                onRenderWidthChanged: Qt.callLater(root.prefetchNeighbors)
+
+                Timer {
+                    id: pdfRenderDebounce
+                    interval: 80
+                    onTriggered: pdfList.renderWidth = pdfList.desiredRenderWidth
+                }
+
+                WheelHandler {
+                    onWheel: function(event) {
+                        if (event.modifiers & Qt.ControlModifier) {
+                            const d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 2
+                            root.zoomByWheel(d)
+                            event.accepted = true
+                            return
+                        }
+                        root.wheelScrollFlickable(pdfList, event, Math.max(160, Math.round(pdfList.height * 0.24)))
+                    }
+                }
 
                 delegate: Item {
                     id: pageDelegate
@@ -561,15 +734,15 @@ Rectangle {
                     readonly property real ratio: (index >= 0 && index < backend.pdfPageRatios.length)
                         ? backend.pdfPageRatios[index]
                         : 1.414
-                    readonly property real sheetWidth: pdfList.pageWidth
-                    readonly property real sheetHeight: Math.round(sheetWidth * ratio)
+                    readonly property int sheetWidth: pdfList.pageWidth
+                    readonly property int sheetHeight: Math.round(sheetWidth * ratio)
 
                     width: pdfList.width
                     height: sheetHeight
 
                     Rectangle {
                         id: sheetRect
-                        anchors.horizontalCenter: parent.horizontalCenter
+                        x: Math.round((parent.width - width) / 2)
                         width: pageDelegate.sheetWidth
                         height: pageDelegate.sheetHeight
                         color: "#ffffff"
@@ -582,9 +755,9 @@ Rectangle {
                             asynchronous: true
                             cache: false
                             smooth: true
-                            mipmap: true
+                            mipmap: false
                             fillMode: Image.Stretch
-                            source: backend.pdfRevision > 0
+                            source: (backend.pdfRevision > 0 && pdfList.renderWidth > 0)
                                 ? ("image://pdf/" + backend.pdfRevision + "/" + pageDelegate.index + "/" + pdfList.renderWidth)
                                 : ""
                         }
@@ -642,12 +815,34 @@ Rectangle {
                 readonly property real fitWidthByW: Math.max(220, width - 28)
                 readonly property real fitWidthByH: Math.max(220, (height - 28) / Math.max(0.2, pageRatio))
                 readonly property real baseWidth: Math.min(fitWidthByW, fitWidthByH)
-                readonly property real sheetWidth: Math.round(baseWidth * root.zoom)
-                readonly property real sheetHeight: Math.round(sheetWidth * pageRatio)
-                readonly property int renderWidth: Math.max(
-                    256,
-                    Math.round((sheetWidth * Screen.devicePixelRatio) / 64) * 64
-                )
+                readonly property int sheetWidth: Math.max(200, Math.round(baseWidth * root.zoom))
+                readonly property int sheetHeight: Math.round(sheetWidth * pageRatio)
+                readonly property int desiredRenderWidth: Math.max(200, Math.round(sheetWidth * root.dpr))
+                property int renderWidth: 0
+
+                onWidthChanged: {
+                    if (width > 0 && height > 0 && renderWidth === 0)
+                        renderWidth = desiredRenderWidth
+                }
+                onHeightChanged: {
+                    if (width > 0 && height > 0 && renderWidth === 0)
+                        renderWidth = desiredRenderWidth
+                }
+                onDesiredRenderWidthChanged: {
+                    if (width <= 0 || height <= 0)
+                        return
+                    if (renderWidth === 0)
+                        renderWidth = desiredRenderWidth
+                    else
+                        singleRenderDebounce.restart()
+                }
+                onRenderWidthChanged: Qt.callLater(root.prefetchNeighbors)
+
+                Timer {
+                    id: singleRenderDebounce
+                    interval: 80
+                    onTriggered: singlePageFlick.renderWidth = singlePageFlick.desiredRenderWidth
+                }
 
                 Rectangle {
                     id: singleSheet
@@ -665,9 +860,10 @@ Rectangle {
                         asynchronous: true
                         cache: false
                         smooth: true
-                        mipmap: true
+                        mipmap: false
                         fillMode: Image.Stretch
-                        source: (root.showingPdf && root.singlePageMode && backend.pdfRevision > 0 && backend.pdfPageCount > 0)
+                        source: (root.showingPdf && root.singlePageMode && backend.pdfRevision > 0
+                                 && backend.pdfPageCount > 0 && singlePageFlick.renderWidth > 0)
                             ? ("image://pdf/" + backend.pdfRevision + "/" + root.currentPage + "/" + singlePageFlick.renderWidth)
                             : ""
                     }
@@ -697,15 +893,53 @@ Rectangle {
                     }
                 }
 
-                // In single-page mode at 100% zoom, mouse wheel flips whole pages immediately.
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    onPressed: function(mouse) {
+                        root.paneActivated()
+                        mouse.accepted = false
+                    }
+                }
+
+                // Ctrl+wheel zooms; at fit zoom (or when scrolled to the top/bottom edge while zoomed in), wheel flips pages.
                 WheelHandler {
-                    enabled: root.singlePageMode && root.zoom <= 1.01
                     onWheel: function(event) {
-                        if (event.angleDelta.y < 0)
-                            root.goToPage(root.currentPage + 1)
-                        else if (event.angleDelta.y > 0)
-                            root.goToPage(root.currentPage - 1)
-                        event.accepted = true
+                        if (event.modifiers & Qt.ControlModifier) {
+                            const d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 2
+                            root.zoomByWheel(d)
+                            event.accepted = true
+                            return
+                        }
+                        const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 2
+                        const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
+                        const fitsVertically = maxY <= 2
+                        const atBottom = singlePageFlick.contentY >= maxY - 2
+                        const atTop = singlePageFlick.contentY <= 2
+
+                        if (fitsVertically || (dy < 0 && atBottom) || (dy > 0 && atTop)) {
+                            if (Math.abs(dy) >= 120) {
+                                root.singlePageWheelAccum = 0
+                                if (dy < 0 && root.currentPage + 1 < backend.pdfPageCount)
+                                    root.goToPage(root.currentPage + 1, false)
+                                else if (dy > 0 && root.currentPage > 0)
+                                    root.goToPage(root.currentPage - 1, !fitsVertically)
+                            } else {
+                                root.singlePageWheelAccum += dy
+                                if (Math.abs(root.singlePageWheelAccum) >= 120) {
+                                    const dir = root.singlePageWheelAccum < 0 ? 1 : -1
+                                    root.singlePageWheelAccum = 0
+                                    if (dir > 0 && root.currentPage + 1 < backend.pdfPageCount)
+                                        root.goToPage(root.currentPage + 1, false)
+                                    else if (dir < 0 && root.currentPage > 0)
+                                        root.goToPage(root.currentPage - 1, !fitsVertically)
+                                }
+                            }
+                            event.accepted = true
+                            return
+                        }
+                        root.singlePageWheelAccum = 0
+                        root.wheelScrollFlickable(singlePageFlick, event, 160)
                     }
                 }
             }
@@ -826,6 +1060,12 @@ Rectangle {
                 contentWidth: width
                 contentHeight: detailsColumn.implicitHeight + 48
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                WheelHandler {
+                    onWheel: function(event) {
+                        root.wheelScrollFlickable(infoFlick, event, 150)
+                    }
+                }
 
                 ColumnLayout {
                     id: detailsColumn
