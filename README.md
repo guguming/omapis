@@ -1,6 +1,6 @@
-# Omapis
+# Omapis — read-only Papis GUI for Omarchy
 
-A minimal, keyboard-first literature browser for [Papis](https://github.com/papis/papis), built for Omarchy with C++ and Qt Quick.
+Omapis is a minimal, keyboard-first [Papis](https://github.com/papis/papis) GUI and literature browser for Omarchy — a read-only reference manager and PDF reader built with C++ and Qt Quick. It reads your Papis SQLite cache directly without locking or duplicating your library.
 
 - **Read-only by design**: reads your Papis SQLite cache (`database-backend = sqlite`) without locking or duplicating data, and watches the database and `~/.config/omapis/journals.json` for live reloads.
 - **Four-pane grouped layout**: `(1)` collapsible collection tree with **Include subfolders** toggle, `(2)` compact two-line paper list with document-type icons, pinned items, normalized journal abbreviations, and folded-corner file indicators, `(3)` collapsible PDF outline (hidden by default), and `(4)` asynchronous `Qt6::Pdf` (PDFium) reader with single-page/continuous modes, logical page input, in-PDF search, and external-open menu.
