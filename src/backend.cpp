@@ -30,6 +30,67 @@ QString defaultStatePath() {
     return xdgState + QStringLiteral("/omapis/reading_state.json");
 }
 
+bool writeJsonAtomically(const QString &path, const QJsonDocument &doc, QJsonDocument::JsonFormat format) {
+    if (path.isEmpty())
+        return false;
+    const QFileInfo info(path);
+    if (!QDir().mkpath(info.absolutePath()))
+        return false;
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray payload = doc.toJson(format);
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
+}
+
+QString readingStateKeyFor(const QString &papisId, const QString &docFolder,
+                           const QString &primaryPdf, const QString &activeFilePath) {
+    if (papisId.isEmpty())
+        return {};
+    const QString active = activeFilePath.isEmpty() ? QString() : QDir::cleanPath(activeFilePath);
+    const QString primary = primaryPdf.isEmpty() ? QString() : QDir::cleanPath(primaryPdf);
+    if (active.isEmpty() || primary.isEmpty() || active == primary)
+        return papisId;
+
+    const QString folder = docFolder.isEmpty() ? QString() : QDir::cleanPath(docFolder);
+    QString relative;
+    if (!folder.isEmpty()) {
+        const QString candidate = QDir(folder).relativeFilePath(active);
+        if (candidate != QStringLiteral("..") && !candidate.startsWith(QStringLiteral("../")))
+            relative = candidate;
+    }
+    if (relative.isEmpty()) {
+        relative = active;
+        while (relative.startsWith(QLatin1Char('/')))
+            relative.remove(0, 1);
+    }
+    while (relative.startsWith(QStringLiteral("./")))
+        relative.remove(0, 2);
+    return papisId + QLatin1Char('|') + relative;
+}
+
+QVariantMap selectionToVariantMap(const PdfTextSelection &sel) {
+    QVariantList rects;
+    rects.reserve(sel.rects.size());
+    for (const QRectF &r : sel.rects) {
+        rects.push_back(QVariantMap{
+            {QStringLiteral("x"), r.x()},
+            {QStringLiteral("y"), r.y()},
+            {QStringLiteral("w"), r.width()},
+            {QStringLiteral("h"), r.height()}
+        });
+    }
+    return {
+        {QStringLiteral("text"), sel.text},
+        {QStringLiteral("rects"), rects}
+    };
+}
+
 } // namespace
 
 Backend::Backend(std::shared_ptr<PdfStore> pdfStore,
@@ -101,17 +162,10 @@ void Backend::loadPins() {
 void Backend::savePins() const {
     if (m_pinsPath.isEmpty())
         return;
-    const QFileInfo info(m_pinsPath);
-    QDir().mkpath(info.absolutePath());
-    QSaveFile file(m_pinsPath);
-    file.setDirectWriteFallback(false);
-    if (!file.open(QIODevice::WriteOnly))
-        return;
     QJsonArray arr;
     for (const QString &id : m_pinnedIds)
         arr.append(id);
-    file.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
-    file.commit();
+    writeJsonAtomically(m_pinsPath, QJsonDocument(arr), QJsonDocument::Indented);
 }
 
 void Backend::loadReadingState() {
@@ -172,19 +226,7 @@ void Backend::saveReadingState() {
     root.insert(QStringLiteral("singlePageMode"), m_singlePageMode);
     root.insert(QStringLiteral("papers"), papersObj);
 
-    const QFileInfo info(m_statePath);
-    if (!QDir().mkpath(info.absolutePath()))
-        return;
-    QSaveFile file(m_statePath);
-    file.setDirectWriteFallback(false);
-    if (!file.open(QIODevice::WriteOnly))
-        return;
-    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    if (file.write(payload) != payload.size()) {
-        file.cancelWriting();
-        return;
-    }
-    if (file.commit())
+    if (writeJsonAtomically(m_statePath, QJsonDocument(root), QJsonDocument::Compact))
         m_stateDirty = false;
 }
 
@@ -194,6 +236,24 @@ void Backend::setSinglePageMode(bool singlePage) {
     m_singlePageMode = singlePage;
     emit readingStateChanged();
     scheduleReadingStateSave();
+}
+
+QString Backend::currentReadingStateKey() const {
+    return readingStateKeyFor(m_currentPaper.value(QStringLiteral("papisId")).toString(),
+                              m_currentPaper.value(QStringLiteral("docFolder")).toString(),
+                              m_currentPaper.value(QStringLiteral("pdfPath")).toString(),
+                              m_activeFilePath);
+}
+
+QVariantMap Backend::currentReadingState() const {
+    const QString key = currentReadingStateKey();
+    return key.isEmpty() ? QVariantMap{} : paperReadingState(key);
+}
+
+void Backend::saveCurrentReadingState(int page, double zoom) {
+    const QString key = currentReadingStateKey();
+    if (!key.isEmpty())
+        savePaperReadingState(key, page, zoom);
 }
 
 QVariantMap Backend::paperReadingState(const QString &papisId) const {
@@ -456,6 +516,33 @@ QString Backend::activePdfPath() const {
     return m_currentPaper.value(QStringLiteral("pdfPath")).toString();
 }
 
+void Backend::commitSelection(int paperIndex, const QString &papisId, const QVariantMap &paper,
+                              const QString &activeFilePath, bool retryLoadIfUnloaded) {
+    const bool paperChanged = (papisId != m_currentPapisId);
+    const bool fileChanged = (activeFilePath != m_activeFilePath);
+    const bool selectionStateChanged = paperIndex != m_currentPaperIndex
+        || paperChanged || paper != m_currentPaper || fileChanged;
+
+    m_currentPaperIndex = paperIndex;
+    m_currentPapisId = papisId;
+    m_currentPaper = paper;
+    m_activeFilePath = activeFilePath;
+
+    if (selectionStateChanged)
+        emit selectionChanged();
+
+    const bool documentChanged = paperChanged || fileChanged;
+    const bool retryLoad = !documentChanged && retryLoadIfUnloaded
+        && m_pdfPageCount == 0 && !m_pdfLoading;
+    if (!documentChanged && !retryLoad)
+        return;
+
+    if (documentChanged)
+        emit activeDocumentChanged(paperChanged);
+    clearPdfSearch();
+    loadCurrentPdf();
+}
+
 void Backend::refilter(const QString &preferredPapisId, bool preserveCurrent) {
     m_papersModel.applyFilter(m_selectedCollection, m_includeSubfolders,
                               m_searchQuery, m_sortBy, m_sortAscending, m_pinnedIds);
@@ -468,17 +555,7 @@ void Backend::refilter(const QString &preferredPapisId, bool preserveCurrent) {
             const QString newActive = (!m_activeFilePath.isEmpty() && existing->files.contains(m_activeFilePath))
                 ? m_activeFilePath
                 : existing->pdfPath;
-            const bool activeChanged = (newActive != m_activeFilePath);
-            if (newRow != m_currentPaperIndex || newMap != m_currentPaper || activeChanged) {
-                m_currentPaperIndex = newRow;
-                m_currentPaper = newMap;
-                m_activeFilePath = newActive;
-                emit selectionChanged();
-            }
-            if (activeChanged) {
-                clearPdfSearch();
-                loadCurrentPdf();
-            }
+            commitSelection(newRow, m_currentPapisId, newMap, newActive, false);
             return;
         }
     }
@@ -495,15 +572,7 @@ void Backend::refilter(const QString &preferredPapisId, bool preserveCurrent) {
 
 void Backend::selectPaper(int row) {
     if (row < 0 || row >= m_papersModel.rowCount()) {
-        const bool changed = (m_currentPaperIndex != -1 || !m_currentPapisId.isEmpty() || !m_activeFilePath.isEmpty());
-        m_currentPaperIndex = -1;
-        m_currentPapisId.clear();
-        m_currentPaper.clear();
-        m_activeFilePath.clear();
-        if (changed)
-            emit selectionChanged();
-        clearPdfSearch();
-        loadCurrentPdf();
+        commitSelection(-1, QString(), {}, QString(), true);
         return;
     }
 
@@ -514,26 +583,7 @@ void Backend::selectPaper(int row) {
     const QString nextActive = (samePaper && paper && !m_activeFilePath.isEmpty() && paper->files.contains(m_activeFilePath))
         ? m_activeFilePath
         : (paper ? paper->pdfPath : QString());
-
-    if (samePaper && row == m_currentPaperIndex && newMap == m_currentPaper && nextActive == m_activeFilePath) {
-        if (m_pdfPageCount == 0 && !m_pdfLoading) {
-            clearPdfSearch();
-            loadCurrentPdf();
-        }
-        return;
-    }
-
-    const bool activeChanged = (nextActive != m_activeFilePath);
-    m_currentPaperIndex = row;
-    m_currentPapisId = newId;
-    m_currentPaper = newMap;
-    m_activeFilePath = nextActive;
-    emit selectionChanged();
-
-    if (!samePaper || activeChanged || (m_pdfPageCount == 0 && !m_pdfLoading)) {
-        clearPdfSearch();
-        loadCurrentPdf();
-    }
+    commitSelection(row, newId, newMap, nextActive, true);
 }
 
 bool Backend::selectPaperFile(const QString &filePath) {
@@ -544,10 +594,7 @@ bool Backend::selectPaperFile(const QString &filePath) {
         return openExternalFile(trimmed);
     if (trimmed == m_activeFilePath && (m_pdfPageCount > 0 || m_pdfLoading))
         return true;
-    m_activeFilePath = trimmed;
-    emit selectionChanged();
-    clearPdfSearch();
-    loadCurrentPdf();
+    commitSelection(m_currentPaperIndex, m_currentPapisId, m_currentPaper, trimmed, true);
     return true;
 }
 
@@ -642,50 +689,18 @@ void Backend::releasePdfCache() {
 
 QVariantMap Backend::pdfSelectionBetween(int pageIndex, double startX, double startY,
                                          double endX, double endY) const {
-    QVariantMap result;
-    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount) {
-        result.insert(QStringLiteral("text"), QString());
-        result.insert(QStringLiteral("rects"), QVariantList());
-        return result;
-    }
+    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount)
+        return selectionToVariantMap(PdfTextSelection{});
     const PdfTextSelection sel = m_pdfStore->selectionBetween(
         m_pdfRevision, pageIndex, QPointF(startX, startY), QPointF(endX, endY));
-    QVariantList rects;
-    rects.reserve(sel.rects.size());
-    for (const QRectF &r : sel.rects) {
-        rects.push_back(QVariantMap{
-            {QStringLiteral("x"), r.x()},
-            {QStringLiteral("y"), r.y()},
-            {QStringLiteral("w"), r.width()},
-            {QStringLiteral("h"), r.height()}
-        });
-    }
-    result.insert(QStringLiteral("text"), sel.text);
-    result.insert(QStringLiteral("rects"), rects);
-    return result;
+    return selectionToVariantMap(sel);
 }
 
 QVariantMap Backend::pdfWordAt(int pageIndex, double x, double y) const {
-    QVariantMap result;
-    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount) {
-        result.insert(QStringLiteral("text"), QString());
-        result.insert(QStringLiteral("rects"), QVariantList());
-        return result;
-    }
+    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount)
+        return selectionToVariantMap(PdfTextSelection{});
     const PdfTextSelection sel = m_pdfStore->wordAt(m_pdfRevision, pageIndex, QPointF(x, y));
-    QVariantList rects;
-    rects.reserve(sel.rects.size());
-    for (const QRectF &r : sel.rects) {
-        rects.push_back(QVariantMap{
-            {QStringLiteral("x"), r.x()},
-            {QStringLiteral("y"), r.y()},
-            {QStringLiteral("w"), r.width()},
-            {QStringLiteral("h"), r.height()}
-        });
-    }
-    result.insert(QStringLiteral("text"), sel.text);
-    result.insert(QStringLiteral("rects"), rects);
-    return result;
+    return selectionToVariantMap(sel);
 }
 
 void Backend::copyPdfSelection(const QString &text, int pageIndex) const {

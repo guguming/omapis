@@ -24,8 +24,6 @@ Rectangle {
     property bool pdfSearchOpen: false
     property bool restoringState: false
     property int restoreToken: 0
-    property string lastPaperId: ""
-    property string lastFilePath: ""
     property int scrollDirection: 1
     property int lastPageForDir: 0
 
@@ -84,29 +82,10 @@ Rectangle {
         return root.singlePageMode ? singlePageFlick.fitWidth : pdfList.fitWidth
     }
 
-    function readingStateKey() {
-        const papisId = backend.currentPaper.papisId || ""
-        if (papisId === "")
-            return ""
-        const activePath = backend.activeFilePath || ""
-        const primaryPdf = backend.currentPaper.pdfPath || ""
-        if (activePath !== "" && primaryPdf !== "" && activePath !== primaryPdf) {
-            const folder = backend.currentPaper.docFolder || ""
-            const prefix = folder !== "" ? (folder.endsWith("/") ? folder : (folder + "/")) : ""
-            const rel = (prefix !== "" && activePath.startsWith(prefix))
-                ? activePath.slice(prefix.length)
-                : activePath
-            return papisId + "|" + rel
-        }
-        return papisId
-    }
-
     function persistReadingState() {
         if (root.restoringState || !root.hasPdf || backend.pdfPageCount <= 0)
             return
-        const key = root.readingStateKey()
-        if (key !== "")
-            backend.savePaperReadingState(key, root.currentPage, root.zoom)
+        backend.saveCurrentReadingState(root.currentPage, root.zoom)
     }
 
     onResizingPaneChanged: {
@@ -447,8 +426,7 @@ Rectangle {
             root.restoringState = true
             pdfList.hCenterOffset = 0
             singlePageFlick.hCenterOffset = 0
-            const stateKey = root.readingStateKey()
-            const saved = stateKey !== "" ? backend.paperReadingState(stateKey) : ({})
+            const saved = backend.currentReadingState()
             const savedPage = (saved && saved.page !== undefined)
                 ? Math.max(0, Math.min(backend.pdfPageCount - 1, saved.page))
                 : 0
@@ -490,22 +468,13 @@ Rectangle {
                 })
             }
         }
-        function onSelectionChanged() {
-            const newId = backend.currentPaper.papisId || ""
-            const newFile = backend.activeFilePath || ""
-            const paperChanged = newId !== root.lastPaperId
-            const fileChanged = newFile !== root.lastFilePath
-            if (!paperChanged && !fileChanged)
-                return
+        function onActiveDocumentChanged(paperChanged) {
             root.clearPdfSelection()
-            if (paperChanged) {
-                root.lastPaperId = newId
-                infoFlick.contentY = 0
-            }
-            root.lastFilePath = newFile
             root.pdfSearchOpen = false
             pdfSearchInput.focus = false
             pdfSearchInput.text = ""
+            if (paperChanged)
+                infoFlick.contentY = 0
         }
         function onPdfSearchHitReady(pageIndex, yRatio) {
             root.goToSearchHit(pageIndex, yRatio)

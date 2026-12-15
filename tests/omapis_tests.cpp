@@ -578,10 +578,7 @@ private slots:
         auto *pdfPane = window->findChild<QQuickItem *>("pdfPane");
         QVERIFY(pdfPane);
         auto stateKey = [&]() {
-            QVariant result;
-            const bool invoked = QMetaObject::invokeMethod(
-                pdfPane, "readingStateKey", Q_RETURN_ARG(QVariant, result));
-            return invoked ? result.toString() : QString();
+            return backend.currentReadingStateKey();
         };
 
         const QString papisId = backend.currentPaper().value(QStringLiteral("papisId")).toString();
@@ -629,6 +626,140 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void readingStateKeyNormalizesDocFolderTrailingSlash() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 2));
+        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 1));
+        QVERIFY(QDir().mkpath(dir.filePath("a")));
+        QVERIFY(QDir().mkpath(dir.filePath("b")));
+        QVERIFY(writeMinimalPdf(dir.filePath("a/chapter.pdf"), 1));
+        QVERIFY(writeMinimalPdf(dir.filePath("b/chapter.pdf"), 1));
+        const QString docJson = QStringLiteral(R"({
+            "type": "article",
+            "title": "Trailing Slash Test",
+            "author": "Tester",
+            "year": "2024",
+            "ref": "Tester_2024",
+            "files": ["sample.pdf", "supp.pdf", "a/chapter.pdf", "b/chapter.pdf"]
+        })");
+        const QString slashDb = dir.filePath("slash.sqlite");
+        const QString plainDb = dir.filePath("plain.sqlite");
+        QVERIFY(createSingleDocumentDb(slashDb, dir.path() + "/", QStringLiteral("id1"), docJson));
+        QVERIFY(createSingleDocumentDb(plainDb, dir.path(), QStringLiteral("id1"), docJson));
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
+
+        Backend slash(nullptr, slashDb, pinsPath, journalsPath);
+        Backend plain(nullptr, plainDb, pinsPath, journalsPath);
+        QTRY_COMPARE(slash.totalCount(), 1);
+        QTRY_COMPARE(plain.totalCount(), 1);
+        QTRY_COMPARE(slash.pdfPageCount(), 2);
+        QTRY_COMPARE(plain.pdfPageCount(), 2);
+
+        auto findFile = [](const Backend &backend, const QString &suffix) {
+            const QVariantList files = backend.currentPaper().value(QStringLiteral("files")).toList();
+            for (const QVariant &entry : files) {
+                const QString path = entry.toMap().value(QStringLiteral("path")).toString();
+                if (QDir::cleanPath(path).endsWith(suffix))
+                    return path;
+            }
+            return QString();
+        };
+
+        QCOMPARE(slash.currentReadingStateKey(), QStringLiteral("id1"));
+        QCOMPARE(plain.currentReadingStateKey(), QStringLiteral("id1"));
+
+        const QStringList suffixes{QStringLiteral("/supp.pdf"), QStringLiteral("/a/chapter.pdf"),
+                                   QStringLiteral("/b/chapter.pdf")};
+        const QStringList expected{QStringLiteral("id1|supp.pdf"),
+                                   QStringLiteral("id1|a/chapter.pdf"),
+                                   QStringLiteral("id1|b/chapter.pdf")};
+        for (int i = 0; i < suffixes.size(); ++i) {
+            const QString slashPath = findFile(slash, suffixes[i]);
+            const QString plainPath = findFile(plain, suffixes[i]);
+            QVERIFY(!slashPath.isEmpty());
+            QVERIFY(!plainPath.isEmpty());
+            QVERIFY(slash.selectPaperFile(slashPath));
+            QVERIFY(plain.selectPaperFile(plainPath));
+            QCOMPARE(slash.currentReadingStateKey(), expected[i]);
+            QCOMPARE(plain.currentReadingStateKey(), expected[i]);
+            const QString key = slash.currentReadingStateKey();
+            const qsizetype sep = key.indexOf(QLatin1Char('|'));
+            QVERIFY(sep > 0);
+            QVERIFY(!key.mid(sep + 1).startsWith(QLatin1Char('/')));
+            QVERIFY(!key.contains(QStringLiteral("//")));
+        }
+
+        QVERIFY(slash.selectPaperFile(findFile(slash, QStringLiteral("/supp.pdf"))));
+        slash.saveCurrentReadingState(1, 1.25);
+        const QVariantMap saved = slash.paperReadingState(QStringLiteral("id1|supp.pdf"));
+        QCOMPARE(saved.value(QStringLiteral("page")).toInt(), 1);
+        QVERIFY(qAbs(saved.value(QStringLiteral("zoom")).toDouble() - 1.25) < 0.001);
+        QCOMPARE(slash.currentReadingState(), saved);
+    }
+
+    void activeDocumentChangedTracksDocumentAndSearchLifecycle() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 3));
+        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 2));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
+        QVERIFY(createSampleDb(dbPath, dir.path()));
+
+        Backend backend(nullptr, dbPath, pinsPath, journalsPath);
+        QSignalSpy activeSpy(&backend, &Backend::activeDocumentChanged);
+        QSignalSpy selectionSpy(&backend, &Backend::selectionChanged);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+        activeSpy.clear();
+        selectionSpy.clear();
+
+        // Re-selecting the same paper is not a document change and emits nothing.
+        backend.selectPaper(backend.currentPaperIndex());
+        QCOMPARE(activeSpy.count(), 0);
+        QCOMPARE(selectionSpy.count(), 0);
+
+        backend.searchPdf(QStringLiteral("aerostatic"));
+        QTRY_COMPARE(backend.pdfSearchCount(), 3);
+        backend.selectPaper(backend.currentPaperIndex());
+        QCOMPARE(activeSpy.count(), 0);
+        QCOMPARE(selectionSpy.count(), 0);
+        QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
+        QCOMPARE(backend.pdfSearchCount(), 3);
+
+        // Metadata-only changes (pin) still emit selectionChanged, not activeDocumentChanged.
+        backend.togglePin(QStringLiteral("id1"));
+        QCOMPARE(activeSpy.count(), 0);
+        QVERIFY(selectionSpy.count() >= 1);
+        QCOMPARE(backend.pdfSearchQuery(), QStringLiteral("aerostatic"));
+        QCOMPARE(backend.pdfSearchCount(), 3);
+        selectionSpy.clear();
+
+        // Switching attachment of the same paper emits activeDocumentChanged(false) and clears search.
+        QVERIFY(backend.selectPaperFile(dir.filePath("supp.pdf")));
+        QCOMPARE(activeSpy.count(), 1);
+        QCOMPARE(activeSpy.takeFirst().at(0).toBool(), false);
+        QVERIFY(selectionSpy.count() >= 1);
+        QVERIFY(backend.pdfSearchQuery().isEmpty());
+        QCOMPARE(backend.pdfSearchCount(), 0);
+        QTRY_COMPARE(backend.pdfPageCount(), 2);
+        selectionSpy.clear();
+
+        // Re-selecting the loaded active file emits nothing.
+        QVERIFY(backend.selectPaperFile(dir.filePath("supp.pdf")));
+        QCOMPARE(activeSpy.count(), 0);
+        QCOMPARE(selectionSpy.count(), 0);
+
+        // Switching to another paper emits activeDocumentChanged(true).
+        backend.selectPaper(1);
+        QCOMPARE(activeSpy.count(), 1);
+        QCOMPARE(activeSpy.takeFirst().at(0).toBool(), true);
+        QVERIFY(selectionSpy.count() >= 1);
+        QVERIFY(backend.pdfSearchQuery().isEmpty());
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
     }
 
     void searchStateResetsOnlyWhenActiveFileChanges() {

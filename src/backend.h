@@ -128,6 +128,9 @@ public:
 
     // Lightweight per-paper and global reading state persistence.
     Q_INVOKABLE void setSinglePageMode(bool singlePage);
+    Q_INVOKABLE QString currentReadingStateKey() const;
+    Q_INVOKABLE QVariantMap currentReadingState() const;
+    Q_INVOKABLE void saveCurrentReadingState(int page, double zoom);
     Q_INVOKABLE QVariantMap paperReadingState(const QString &papisId) const;
     Q_INVOKABLE void savePaperReadingState(const QString &papisId, int page, double zoom);
 
@@ -150,6 +153,7 @@ signals:
     void loadingChanged();
     void filterChanged();
     void selectionChanged();
+    void activeDocumentChanged(bool paperChanged);
     void pdfChanged();
     void pdfSearchChanged();
     void pdfSearchHitReady(int pageIndex, double yRatio);
@@ -164,6 +168,8 @@ private:
 
     void applyLoadedResult(int generation, PapisDb::LoadResult result);
     void refilter(const QString &preferredPapisId = {}, bool preserveCurrent = false);
+    void commitSelection(int paperIndex, const QString &papisId, const QVariantMap &paper,
+                         const QString &activeFilePath, bool retryLoadIfUnloaded);
     const PaperItem *findPaperById(const QString &papisId) const;
     QString activePdfPath() const;
     void loadCurrentPdf();

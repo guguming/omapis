@@ -69,6 +69,14 @@ private:
     QImage m_image;
 };
 
+QRectF clampNormalizedRect(const QRectF &rect, const QSizeF &pagePoints) {
+    const double x0 = std::clamp(rect.x() / pagePoints.width(), 0.0, 1.0);
+    const double y0 = std::clamp(rect.y() / pagePoints.height(), 0.0, 1.0);
+    const double x1 = std::clamp(rect.right() / pagePoints.width(), 0.0, 1.0);
+    const double y1 = std::clamp(rect.bottom() / pagePoints.height(), 0.0, 1.0);
+    return QRectF(x0, y0, std::max(0.0, x1 - x0), std::max(0.0, y1 - y0));
+}
+
 PdfTextSelection selectionFromPdf(const QPdfSelection &sel, const QSizeF &pts) {
     PdfTextSelection out;
     if (!sel.isValid())
@@ -82,17 +90,12 @@ PdfTextSelection selectionFromPdf(const QPdfSelection &sel, const QSizeF &pts) {
             polys.push_back(QPolygonF(bounding));
     }
 
-    auto addRect = [&](const QRectF &r) {
-        const double x0 = std::clamp(r.x() / pts.width(), 0.0, 1.0);
-        const double y0 = std::clamp(r.y() / pts.height(), 0.0, 1.0);
-        const double x1 = std::clamp(r.right() / pts.width(), 0.0, 1.0);
-        const double y1 = std::clamp(r.bottom() / pts.height(), 0.0, 1.0);
-        if (x1 - x0 <= 0.0 || y1 - y0 <= 0.0)
-            return;
-        out.rects.push_back(QRectF(x0, y0, x1 - x0, y1 - y0));
-    };
-    for (const QPolygonF &poly : polys)
-        addRect(poly.boundingRect());
+    for (const QPolygonF &poly : polys) {
+        const QRectF r = clampNormalizedRect(poly.boundingRect(), pts);
+        if (r.width() <= 0.0 || r.height() <= 0.0)
+            continue;
+        out.rects.push_back(r);
+    }
     return out;
 }
 
@@ -256,22 +259,26 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
 
         oldDoc = std::move(m_doc);
         m_doc = std::move(doc);
-        m_pageCount = count;
-        m_defaultRatio = meta.defaultPageRatio;
-        m_pageSizes.clear();
-        m_pageLabels.clear();
-        m_textLayouts.clear();
-        m_textLayoutOrder.clear();
-        {
-            QMutexLocker qlock(&m_queueMutex);
-            m_textLayoutsReady.clear();
-        }
+        resetDocumentStateLocked(count, meta.defaultPageRatio);
         if (count > 0)
             m_pageSizes.insert(0, firstSize);
-        clearCacheLocked();
     }
     oldDoc.reset();
     return meta;
+}
+
+void PdfStore::resetDocumentStateLocked(int pageCount, double defaultRatio) {
+    m_pageCount = pageCount;
+    m_defaultRatio = defaultRatio;
+    m_pageSizes.clear();
+    m_pageLabels.clear();
+    m_textLayouts.clear();
+    m_textLayoutOrder.clear();
+    {
+        QMutexLocker qlock(&m_queueMutex);
+        m_textLayoutsReady.clear();
+    }
+    clearCacheLocked();
 }
 
 void PdfStore::clearDocument(int revision) {
@@ -281,17 +288,7 @@ void PdfStore::clearDocument(int revision) {
         if (revision != m_revision)
             return;
         oldDoc = std::move(m_doc);
-        m_pageCount = 0;
-        m_defaultRatio = 1.414;
-        m_pageSizes.clear();
-        m_pageLabels.clear();
-        m_textLayouts.clear();
-        m_textLayoutOrder.clear();
-        {
-            QMutexLocker qlock(&m_queueMutex);
-            m_textLayoutsReady.clear();
-        }
-        clearCacheLocked();
+        resetDocumentStateLocked(0, 1.414);
     }
     oldDoc.reset();
 }
@@ -561,21 +558,12 @@ const PdfStore::PageTextLayout &PdfStore::textLayoutLocked(int pageIndex) {
         if (lineStart < layout.text.size() || ranges.isEmpty())
             ranges.push_back({lineStart, layout.text.size()});
 
-        auto normalizedRect = [&](const QPolygonF &poly) {
-            const QRectF r = poly.boundingRect();
-            const double x0 = std::clamp(r.x() / pts.width(), 0.0, 1.0);
-            const double y0 = std::clamp(r.y() / pts.height(), 0.0, 1.0);
-            const double x1 = std::clamp(r.right() / pts.width(), 0.0, 1.0);
-            const double y1 = std::clamp(r.bottom() / pts.height(), 0.0, 1.0);
-            return QRectF(x0, y0, std::max(0.0, x1 - x0), std::max(0.0, y1 - y0));
-        };
-
         for (int i = 0; i < ranges.size(); ++i) {
             TextLine line;
             line.start = ranges[i].first;
             line.end = ranges[i].second;
             if (bounds.size() == ranges.size()) {
-                line.rect = normalizedRect(bounds.at(i));
+                line.rect = clampNormalizedRect(bounds.at(i).boundingRect(), pts);
             } else if (!bounds.isEmpty()) {
                 // Bounds and newline-split lines can disagree on unusual PDFs
                 // (multi-column, rotated text, merged fragments). Map proportionally
@@ -584,7 +572,7 @@ const PdfStore::PageTextLayout &PdfStore::textLayoutLocked(int pageIndex) {
                 const int boundIndex = std::clamp(
                     static_cast<int>(i * bounds.size() / ranges.size()),
                     0, static_cast<int>(bounds.size()) - 1);
-                line.rect = normalizedRect(bounds.at(boundIndex));
+                line.rect = clampNormalizedRect(bounds.at(boundIndex).boundingRect(), pts);
             }
             layout.lines.push_back(line);
         }
@@ -854,31 +842,34 @@ QVector<PdfSearchHit> PdfStore::searchDocument(int revision, const QString &quer
             const QList<QPolygonF> polys = sel.bounds();
             if (!polys.isEmpty()) {
                 for (const QPolygonF &poly : polys) {
-                    const QRectF r = poly.boundingRect();
+                    const QRectF r = clampNormalizedRect(poly.boundingRect(), pts);
                     if (r.width() <= 0.0 || r.height() <= 0.0)
                         continue;
                     PdfSearchHit hit;
                     hit.pageIndex = i;
-                    hit.x = std::clamp(r.x() / pts.width(), 0.0, 1.0);
-                    hit.y = std::clamp(r.y() / pts.height(), 0.0, 1.0);
-                    hit.w = std::clamp(r.width() / pts.width(), 0.0, 1.0 - hit.x);
-                    hit.h = std::clamp(r.height() / pts.height(), 0.0, 1.0 - hit.y);
+                    hit.x = r.x();
+                    hit.y = r.y();
+                    hit.w = r.width();
+                    hit.h = r.height();
                     hits.push_back(hit);
                     if (hits.size() >= MaxSearchHits)
                         return hits;
                 }
             } else if (sel.isValid()) {
-                const QRectF r = sel.boundingRectangle();
-                if (r.width() > 0.0 && r.height() > 0.0) {
-                    PdfSearchHit hit;
-                    hit.pageIndex = i;
-                    hit.x = std::clamp(r.x() / pts.width(), 0.0, 1.0);
-                    hit.y = std::clamp(r.y() / pts.height(), 0.0, 1.0);
-                    hit.w = std::clamp(r.width() / pts.width(), 0.0, 1.0 - hit.x);
-                    hit.h = std::clamp(r.height() / pts.height(), 0.0, 1.0 - hit.y);
-                    hits.push_back(hit);
-                    if (hits.size() >= MaxSearchHits)
-                        return hits;
+                const QRectF raw = sel.boundingRectangle();
+                if (raw.width() > 0.0 && raw.height() > 0.0) {
+                    const QRectF r = clampNormalizedRect(raw, pts);
+                    if (r.width() > 0.0 && r.height() > 0.0) {
+                        PdfSearchHit hit;
+                        hit.pageIndex = i;
+                        hit.x = r.x();
+                        hit.y = r.y();
+                        hit.w = r.width();
+                        hit.h = r.height();
+                        hits.push_back(hit);
+                        if (hits.size() >= MaxSearchHits)
+                            return hits;
+                    }
                 }
             }
             pos += std::max<qsizetype>(1, needle.size());

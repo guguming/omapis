@@ -148,6 +148,7 @@ private:
                                              int start, int end);
 
     void workerLoop();
+    void resetDocumentStateLocked(int pageCount, double defaultRatio);
     void clearCacheLocked();
     void insertCacheLocked(const CacheKey &key, const QImage &image);
     QSizeF pagePointSizeLocked(int pageIndex);
