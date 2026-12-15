@@ -18,16 +18,13 @@ struct PaperItem {
     QString venue;
     QString rawVenue;
     QString journal;
-    QString journalAbbreviation;
     QString university;
     QString doi;
-    QString url;
     QString abstractText;
     QString timeAdded;
     QString docFolder;
     QString pdfPath;
     int fileCount = 0;
-    QStringList files;
     QStringList tags;
     QStringList collectionPaths;
 };

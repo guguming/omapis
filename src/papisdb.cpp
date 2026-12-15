@@ -1,5 +1,6 @@
 #include "papisdb.h"
 #include "journals.h"
+#include "textutil.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -98,15 +99,6 @@ QString extractYear(const QJsonObject &obj) {
     if (auto m = yearRe.match(date); m.hasMatch())
         return m.captured(1);
     return year;
-}
-
-bool containsCjk(const QString &text) {
-    for (QChar ch : text) {
-        const ushort u = ch.unicode();
-        if ((u >= 0x4E00 && u <= 0x9FFF) || (u >= 0x3400 && u <= 0x4DBF))
-            return true;
-    }
-    return false;
 }
 
 QString normalizeCollectionPath(QString path) {
@@ -274,18 +266,17 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath, const JournalAbbrevi
         item.shortAuthor = formatShortAuthor(item.author, firstFamily);
 
         item.year = extractYear(obj);
-        item.journalAbbreviation = jsonString(obj, QStringLiteral("journalAbbreviation"));
+        const QString journalAbbreviation = jsonString(obj, QStringLiteral("journalAbbreviation"));
         item.journal = jsonString(obj, QStringLiteral("journal"));
         item.university = jsonString(obj, QStringLiteral("university"));
         const QString fallback = pickFallbackVenue(obj);
         item.rawVenue = !item.journal.isEmpty() ? item.journal
                       : !item.university.isEmpty() ? item.university
-                      : !item.journalAbbreviation.isEmpty() ? item.journalAbbreviation
+                      : !journalAbbreviation.isEmpty() ? journalAbbreviation
                       : fallback;
-        item.venue = abbr.formatVenue(item.journal, item.journalAbbreviation, item.university, fallback);
+        item.venue = abbr.formatVenue(item.journal, journalAbbreviation, item.university, fallback);
 
         item.doi = jsonString(obj, QStringLiteral("doi"));
-        item.url = jsonString(obj, QStringLiteral("url"));
         item.abstractText = jsonString(obj, QStringLiteral("abstract"));
         item.timeAdded = jsonString(obj, QStringLiteral("time-added"));
         item.tags = jsonStringList(obj, QStringLiteral("tags"));
@@ -304,7 +295,6 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath, const JournalAbbrevi
         item.fileCount = rawFiles.size();
         for (const QString &f : rawFiles) {
             const QString full = QFileInfo(f).isAbsolute() ? f : (item.docFolder + "/" + f);
-            item.files << full;
             if (item.pdfPath.isEmpty() && full.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
                 item.pdfPath = full;
         }

@@ -285,7 +285,6 @@ Rectangle {
                     required property string shortAuthor
                     required property string typeCategory
                     required property int fileCount
-                    required property bool hasPdf
                     required property bool pinned
                     required property bool isLastPinned
 
@@ -485,23 +484,9 @@ Rectangle {
                 }
             }
 
-            MouseArea {
-                anchors.fill: paperList
-                acceptedButtons: Qt.NoButton
-                hoverEnabled: false
-                z: 5
-                onWheel: function(wheel) {
-                    paperList.cancelFlick()
-                    const deltaY = wheel.pixelDelta.y !== 0
-                        ? wheel.pixelDelta.y * 1.3
-                        : (wheel.angleDelta.y / 120.0) * 150
-                    if (deltaY !== 0) {
-                        const minY = paperList.originY - paperList.topMargin
-                        const maxY = Math.max(minY, paperList.originY + paperList.contentHeight - paperList.height + paperList.bottomMargin)
-                        paperList.contentY = Math.max(minY, Math.min(maxY, paperList.contentY - deltaY))
-                    }
-                    wheel.accepted = true
-                }
+            WheelScrollArea {
+                target: paperList
+                notchStep: 150
             }
 
             // Empty / Error states

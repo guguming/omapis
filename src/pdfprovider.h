@@ -120,7 +120,6 @@ private:
 
     mutable QMutex m_mutex;
     int m_revision = 0;
-    QString m_loadedPath;
     std::unique_ptr<QPdfDocument> m_doc;
     int m_pageCount = 0;
     double m_defaultRatio = 1.414;

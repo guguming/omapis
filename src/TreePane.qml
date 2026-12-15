@@ -246,23 +246,9 @@ Rectangle {
                 }
             }
 
-            MouseArea {
-                anchors.fill: treeList
-                acceptedButtons: Qt.NoButton
-                hoverEnabled: false
-                z: 5
-                onWheel: function(wheel) {
-                    treeList.cancelFlick()
-                    const deltaY = wheel.pixelDelta.y !== 0
-                        ? wheel.pixelDelta.y * 1.3
-                        : (wheel.angleDelta.y / 120.0) * 110
-                    if (deltaY !== 0) {
-                        const minY = treeList.originY - treeList.topMargin
-                        const maxY = Math.max(minY, treeList.originY + treeList.contentHeight - treeList.height + treeList.bottomMargin)
-                        treeList.contentY = Math.max(minY, Math.min(maxY, treeList.contentY - deltaY))
-                    }
-                    wheel.accepted = true
-                }
+            WheelScrollArea {
+                target: treeList
+                notchStep: 110
             }
 
             Label {

@@ -727,52 +727,16 @@ Rectangle {
                     width: pdfList.width
                     height: sheetHeight
 
-                    Rectangle {
-                        id: sheetRect
+                    PdfPageSheet {
                         x: Math.round((parent.width - width) / 2)
                         width: pageDelegate.sheetWidth
                         height: pageDelegate.sheetHeight
-                        color: "#ffffff"
-                        border.width: 1
-                        border.color: root.dividerColor
-
-                        Image {
-                            id: pageImg
-                            anchors.fill: parent
-                            asynchronous: true
-                            cache: false
-                            smooth: true
-                            mipmap: false
-                            fillMode: Image.Stretch
-                            source: (backend.pdfRevision > 0 && pdfList.renderWidth > 0)
-                                ? ("image://pdf/" + backend.pdfRevision + "/" + pageDelegate.index + "/" + pdfList.renderWidth)
-                                : ""
-                        }
-
-                        // Search hit highlight rectangles
-                        Repeater {
-                            model: backend.pdfSearchHighlights[String(pageDelegate.index)] || []
-                            delegate: Rectangle {
-                                required property var modelData
-                                readonly property bool isActiveHit: modelData.hitIndex === backend.pdfSearchCurrent
-                                x: modelData.x * sheetRect.width
-                                y: modelData.y * sheetRect.height
-                                width: Math.max(6, modelData.w * sheetRect.width)
-                                height: Math.max(6, modelData.h * sheetRect.height)
-                                radius: 2
-                                color: isActiveHit ? Qt.rgba(1.0, 0.58, 0.0, 0.45) : Qt.rgba(1.0, 0.85, 0.15, 0.38)
-                                border.width: isActiveHit ? 1 : 0
-                                border.color: "#E06C00"
-                            }
-                        }
-
-                        Label {
-                            anchors.centerIn: parent
-                            visible: pageImg.status === Image.Loading
-                            text: String(pageDelegate.index + 1)
-                            font.pixelSize: 18
-                            color: "#999999"
-                        }
+                        pageIndex: pageDelegate.index
+                        dividerColor: root.dividerColor
+                        loadingLabel: String(pageDelegate.index + 1)
+                        imageSource: (backend.pdfRevision > 0 && pdfList.renderWidth > 0)
+                            ? ("image://pdf/" + backend.pdfRevision + "/" + pageDelegate.index + "/" + pdfList.renderWidth)
+                            : ""
                     }
 
                     MouseArea {
@@ -849,53 +813,19 @@ Rectangle {
                     onTriggered: singlePageFlick.renderWidth = singlePageFlick.desiredRenderWidth
                 }
 
-                Rectangle {
+                PdfPageSheet {
                     id: singleSheet
                     x: Math.max(14, Math.round((singlePageFlick.contentWidth - width) / 2))
                     y: Math.max(14, Math.round((singlePageFlick.contentHeight - height) / 2))
                     width: singlePageFlick.sheetWidth
                     height: singlePageFlick.sheetHeight
-                    color: "#ffffff"
-                    border.width: 1
-                    border.color: root.dividerColor
-
-                    Image {
-                        id: singleImg
-                        anchors.fill: parent
-                        asynchronous: true
-                        cache: false
-                        smooth: true
-                        mipmap: false
-                        fillMode: Image.Stretch
-                        source: (root.showingPdf && root.singlePageMode && backend.pdfRevision > 0
-                                 && backend.pdfPageCount > 0 && singlePageFlick.renderWidth > 0)
-                            ? ("image://pdf/" + backend.pdfRevision + "/" + root.currentPage + "/" + singlePageFlick.renderWidth)
-                            : ""
-                    }
-
-                    Repeater {
-                        model: backend.pdfSearchHighlights[String(root.currentPage)] || []
-                        delegate: Rectangle {
-                            required property var modelData
-                            readonly property bool isActiveHit: modelData.hitIndex === backend.pdfSearchCurrent
-                            x: modelData.x * singleSheet.width
-                            y: modelData.y * singleSheet.height
-                            width: Math.max(6, modelData.w * singleSheet.width)
-                            height: Math.max(6, modelData.h * singleSheet.height)
-                            radius: 2
-                            color: isActiveHit ? Qt.rgba(1.0, 0.58, 0.0, 0.45) : Qt.rgba(1.0, 0.85, 0.15, 0.38)
-                            border.width: isActiveHit ? 1 : 0
-                            border.color: "#E06C00"
-                        }
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        visible: singleImg.status === Image.Loading
-                        text: root.currentPageLabel()
-                        font.pixelSize: 18
-                        color: "#999999"
-                    }
+                    pageIndex: root.currentPage
+                    dividerColor: root.dividerColor
+                    loadingLabel: root.currentPageLabel()
+                    imageSource: (root.showingPdf && root.singlePageMode && backend.pdfRevision > 0
+                                  && backend.pdfPageCount > 0 && singlePageFlick.renderWidth > 0)
+                        ? ("image://pdf/" + backend.pdfRevision + "/" + root.currentPage + "/" + singlePageFlick.renderWidth)
+                        : ""
                 }
 
                 MouseArea {
@@ -1283,15 +1213,12 @@ Rectangle {
                 }
             }
 
-            MouseArea {
-                anchors.fill: infoFlick
+            WheelScrollArea {
+                target: infoFlick
                 visible: infoFlick.visible
-                acceptedButtons: Qt.NoButton
-                hoverEnabled: false
-                z: 5
-                onWheel: function(wheel) {
-                    root.wheelScrollFlickable(infoFlick, wheel, 150)
-                }
+                pixelMultiplier: 1.4
+                notchStep: 150
+                allowHorizontal: true
             }
 
             Label {

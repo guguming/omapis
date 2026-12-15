@@ -117,7 +117,6 @@ public:
     Q_INVOKABLE void searchPdf(const QString &query);
     Q_INVOKABLE int nextPdfSearchHit();
     Q_INVOKABLE int prevPdfSearchHit();
-    Q_INVOKABLE int currentPdfSearchPage() const;
     Q_INVOKABLE void clearPdfSearch();
 
     // External opening and path copying.

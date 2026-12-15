@@ -513,12 +513,6 @@ int Backend::prevPdfSearchHit() {
     return page;
 }
 
-int Backend::currentPdfSearchPage() const {
-    if (m_pdfSearchCurrent < 0 || m_pdfSearchCurrent >= m_pdfSearchHits.size())
-        return -1;
-    return m_pdfSearchHits[m_pdfSearchCurrent].pageIndex;
-}
-
 void Backend::clearPdfSearch() {
     if (m_pdfSearchCancel)
         m_pdfSearchCancel->store(true, std::memory_order_relaxed);

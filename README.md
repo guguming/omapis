@@ -3,7 +3,7 @@
 A minimal, keyboard-first literature browser for [Papis](https://github.com/papis/papis), built for Omarchy with C++ and Qt Quick.
 
 - **Read-only by design**: reads your Papis SQLite cache (`database-backend = sqlite`) without locking or duplicating data, and watches the database and `~/.config/omapis/journals.json` for live reloads.
-- **Four-pane grouped layout**: `(1)` collapsible collection tree with **Include subfolders** toggle, `(2)` compact two-line paper list with document-type icons, pinned items, normalized journal abbreviations, and folded-corner file indicators, `(3)` collapsible PDF outline (hidden by default), and `(4)` asynchronous `poppler-qt6` PDF reader with single-page/continuous modes, logical page input, in-PDF search, and external-open menu.
+- **Four-pane grouped layout**: `(1)` collapsible collection tree with **Include subfolders** toggle, `(2)` compact two-line paper list with document-type icons, pinned items, normalized journal abbreviations, and folded-corner file indicators, `(3)` collapsible PDF outline (hidden by default), and `(4)` asynchronous `Qt6::Pdf` (PDFium) reader with single-page/continuous modes, logical page input, in-PDF search, and external-open menu.
 - **Native Omarchy integration**: follows the active Omarchy theme (light or dark), Hyprland window rounding, and desktop language live.
 
 ## Shortcuts

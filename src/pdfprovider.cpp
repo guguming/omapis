@@ -58,14 +58,11 @@ public:
         return m_image.isNull() ? nullptr : QQuickTextureFactory::textureFactoryForImage(m_image);
     }
 
-    QString errorString() const override { return m_error; }
-
     void cancel() override { m_cancelled->store(true, std::memory_order_relaxed); }
 
 private:
     std::shared_ptr<std::atomic_bool> m_cancelled;
     QImage m_image;
-    QString m_error;
 };
 
 } // namespace
@@ -212,7 +209,6 @@ PdfDocumentMeta PdfStore::loadDocument(int revision, const QString &filePath) {
 
         oldDoc = std::move(m_doc);
         m_doc = std::move(doc);
-        m_loadedPath = filePath;
         m_pageCount = count;
         m_defaultRatio = meta.defaultPageRatio;
         m_pageSizes.clear();
@@ -232,7 +228,6 @@ void PdfStore::clearDocument(int revision) {
         if (revision != m_revision)
             return;
         oldDoc = std::move(m_doc);
-        m_loadedPath.clear();
         m_pageCount = 0;
         m_defaultRatio = 1.414;
         m_pageSizes.clear();

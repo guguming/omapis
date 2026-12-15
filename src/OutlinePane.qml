@@ -144,23 +144,9 @@ Rectangle {
                 }
             }
 
-            MouseArea {
-                anchors.fill: outlineList
-                acceptedButtons: Qt.NoButton
-                hoverEnabled: false
-                z: 5
-                onWheel: function(wheel) {
-                    outlineList.cancelFlick()
-                    const deltaY = wheel.pixelDelta.y !== 0
-                        ? wheel.pixelDelta.y * 1.3
-                        : (wheel.angleDelta.y / 120.0) * 110
-                    if (deltaY !== 0) {
-                        const minY = outlineList.originY - outlineList.topMargin
-                        const maxY = Math.max(minY, outlineList.originY + outlineList.contentHeight - outlineList.height + outlineList.bottomMargin)
-                        outlineList.contentY = Math.max(minY, Math.min(maxY, outlineList.contentY - deltaY))
-                    }
-                    wheel.accepted = true
-                }
+            WheelScrollArea {
+                target: outlineList
+                notchStep: 110
             }
 
             Label {

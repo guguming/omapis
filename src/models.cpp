@@ -163,23 +163,9 @@ QVariant PaperListModel::data(const QModelIndex &index, int role) const {
     case TitleRole: return paper->title;
     case YearRole: return paper->year;
     case VenueRole: return paper->venue;
-    case RawVenueRole: return paper->rawVenue;
     case ShortAuthorRole: return paper->shortAuthor;
-    case AuthorRole: return paper->author;
-    case DocTypeRole: return paper->docType;
     case TypeCategoryRole: return paper->typeCategory;
-    case HasPdfRole: return !paper->pdfPath.isEmpty();
     case FileCountRole: return paper->fileCount;
-    case PdfPathRole: return paper->pdfPath;
-    case DoiRole: return paper->doi;
-    case RefRole: return paper->ref;
-    case AbstractRole: return paper->abstractText;
-    case TagsRole: return paper->tags;
-    case CollectionPathsRole: return paper->collectionPaths;
-    case JournalRole: return paper->journal;
-    case UniversityRole: return paper->university;
-    case TimeAddedRole: return paper->timeAdded;
-    case DocFolderRole: return paper->docFolder;
     case PinnedRole: return index.row() < m_pinnedCount;
     case IsLastPinnedRole: return m_pinnedCount > 0 && index.row() == m_pinnedCount - 1 && m_filteredIndices.size() > m_pinnedCount;
     default: return {};
@@ -192,23 +178,9 @@ QHash<int, QByteArray> PaperListModel::roleNames() const {
         {TitleRole, "title"},
         {YearRole, "year"},
         {VenueRole, "venue"},
-        {RawVenueRole, "rawVenue"},
         {ShortAuthorRole, "shortAuthor"},
-        {AuthorRole, "author"},
-        {DocTypeRole, "docType"},
         {TypeCategoryRole, "typeCategory"},
-        {HasPdfRole, "hasPdf"},
         {FileCountRole, "fileCount"},
-        {PdfPathRole, "pdfPath"},
-        {DoiRole, "doi"},
-        {RefRole, "ref"},
-        {AbstractRole, "abstractText"},
-        {TagsRole, "tags"},
-        {CollectionPathsRole, "collectionPaths"},
-        {JournalRole, "journal"},
-        {UniversityRole, "university"},
-        {TimeAddedRole, "timeAdded"},
-        {DocFolderRole, "docFolder"},
         {PinnedRole, "pinned"},
         {IsLastPinnedRole, "isLastPinned"}
     };
@@ -379,7 +351,6 @@ QVariantMap PaperListModel::paperMapAt(int row) const {
         {QStringLiteral("journal"), p->journal},
         {QStringLiteral("university"), p->university},
         {QStringLiteral("doi"), p->doi},
-        {QStringLiteral("url"), p->url},
         {QStringLiteral("abstractText"), p->abstractText},
         {QStringLiteral("timeAdded"), p->timeAdded},
         {QStringLiteral("docFolder"), p->docFolder},

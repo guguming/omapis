@@ -61,23 +61,9 @@ public:
         TitleRole,
         YearRole,
         VenueRole,
-        RawVenueRole,
         ShortAuthorRole,
-        AuthorRole,
-        DocTypeRole,
         TypeCategoryRole,
-        HasPdfRole,
         FileCountRole,
-        PdfPathRole,
-        DoiRole,
-        RefRole,
-        AbstractRole,
-        TagsRole,
-        CollectionPathsRole,
-        JournalRole,
-        UniversityRole,
-        TimeAddedRole,
-        DocFolderRole,
         PinnedRole,
         IsLastPinnedRole
     };
@@ -96,7 +82,6 @@ public:
     const PaperItem *paperAt(int row) const;
     int rowOfPapisId(const QString &papisId) const;
     QVariantMap paperMapAt(int row) const;
-    int pinnedVisibleCount() const { return m_pinnedCount; }
 
 private:
     const QVector<PaperItem> *m_allPapers = nullptr;
