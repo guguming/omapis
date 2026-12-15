@@ -15,6 +15,7 @@ A minimal, keyboard-first literature browser for [Papis](https://github.com/papi
 | `Tab` / `Shift+Tab` | Cycle active pane |
 | `/` or `Ctrl+F` | Search papers |
 | `f` or `Ctrl+Shift+F` | Find text in current PDF |
+| `n` / `N` | Next / previous PDF search match |
 | `p` | Pin or unpin current paper across collections |
 | `s` | Toggle include subfolders |
 | `t` | Toggle PDF outline pane |

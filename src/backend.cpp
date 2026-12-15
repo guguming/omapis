@@ -1,22 +1,33 @@
 #include "backend.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QPointer>
 #include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <algorithm>
+#include <cmath>
 
 namespace {
+
+constexpr int MaxSavedReadingStates = 500;
 
 QString defaultPinsPath() {
     const QString xdgState = qEnvironmentVariable("XDG_STATE_HOME", QDir::homePath() + "/.local/state");
     return xdgState + QStringLiteral("/omapis/pins.json");
+}
+
+QString defaultStatePath() {
+    const QString xdgState = qEnvironmentVariable("XDG_STATE_HOME", QDir::homePath() + "/.local/state");
+    return xdgState + QStringLiteral("/omapis/reading_state.json");
 }
 
 } // namespace
@@ -25,18 +36,29 @@ Backend::Backend(std::shared_ptr<PdfStore> pdfStore,
                  const QString &databasePathOverride,
                  const QString &pinsPathOverride,
                  const QString &journalsPathOverride,
-                 QObject *parent)
+                 QObject *parent,
+                 const QString &statePathOverride)
     : QObject(parent),
       m_pdfStore(pdfStore ? std::move(pdfStore) : std::make_shared<PdfStore>()),
       m_dbPathOverride(databasePathOverride),
       m_pinsPath(pinsPathOverride.isEmpty() ? defaultPinsPath() : pinsPathOverride),
+      m_statePath(!statePathOverride.isEmpty()
+                      ? statePathOverride
+                      : (!pinsPathOverride.isEmpty()
+                             ? (QFileInfo(pinsPathOverride).absolutePath() + QStringLiteral("/reading_state.json"))
+                             : defaultStatePath())),
       m_journalsPath(journalsPathOverride.isEmpty() ? JournalAbbreviator::defaultConfigPath() : journalsPathOverride),
       m_libraryDir(PapisDb::resolveLibraryDir()) {
     m_papersModel.setPapers(&m_allPapers);
     m_workPool.setMaxThreadCount(2);
 
     loadPins();
+    loadReadingState();
     discoverExternalApps();
+
+    m_stateSaveTimer.setSingleShot(true);
+    m_stateSaveTimer.setInterval(400);
+    connect(&m_stateSaveTimer, &QTimer::timeout, this, &Backend::saveReadingState);
 
     m_reloadDebounce.setSingleShot(true);
     m_reloadDebounce.setInterval(250);
@@ -53,6 +75,8 @@ Backend::Backend(std::shared_ptr<PdfStore> pdfStore,
 }
 
 Backend::~Backend() {
+    if (m_stateDirty)
+        saveReadingState();
     ++m_loadGeneration;
     if (m_pdfSearchCancel)
         m_pdfSearchCancel->store(true, std::memory_order_relaxed);
@@ -88,6 +112,103 @@ void Backend::savePins() const {
         arr.append(id);
     file.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
     file.commit();
+}
+
+void Backend::loadReadingState() {
+    m_readingStates.clear();
+    m_singlePageMode = false;
+    QFile file(m_statePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    m_singlePageMode = root.value(QStringLiteral("singlePageMode")).toBool(false);
+    const QJsonObject papers = root.value(QStringLiteral("papers")).toObject();
+    for (auto it = papers.constBegin(); it != papers.constEnd(); ++it) {
+        const QString id = it.key().trimmed();
+        if (id.isEmpty() || !it.value().isObject())
+            continue;
+        const QJsonObject entry = it.value().toObject();
+        ReadingState st;
+        st.page = std::max(0, entry.value(QStringLiteral("page")).toInt(0));
+        st.zoom = std::clamp(entry.value(QStringLiteral("zoom")).toDouble(1.0), 0.5, 3.0);
+        st.updatedAt = static_cast<qint64>(entry.value(QStringLiteral("ts")).toDouble(0.0));
+        m_readingStates.insert(id, st);
+    }
+}
+
+void Backend::scheduleReadingStateSave() {
+    m_stateDirty = true;
+    m_stateSaveTimer.start();
+}
+
+void Backend::saveReadingState() {
+    m_stateSaveTimer.stop();
+    m_stateDirty = false;
+    if (m_statePath.isEmpty())
+        return;
+
+    QVector<QPair<QString, ReadingState>> entries;
+    entries.reserve(m_readingStates.size());
+    for (auto it = m_readingStates.constBegin(); it != m_readingStates.constEnd(); ++it)
+        entries.push_back({it.key(), it.value()});
+    if (entries.size() > MaxSavedReadingStates) {
+        std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+            return a.second.updatedAt > b.second.updatedAt;
+        });
+        entries.resize(MaxSavedReadingStates);
+    }
+
+    QJsonObject papersObj;
+    for (const auto &kv : entries) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("page"), kv.second.page);
+        obj.insert(QStringLiteral("zoom"), std::round(kv.second.zoom * 100.0) / 100.0);
+        obj.insert(QStringLiteral("ts"), static_cast<double>(kv.second.updatedAt));
+        papersObj.insert(kv.first, obj);
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("singlePageMode"), m_singlePageMode);
+    root.insert(QStringLiteral("papers"), papersObj);
+
+    const QFileInfo info(m_statePath);
+    QDir().mkpath(info.absolutePath());
+    QSaveFile file(m_statePath);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    file.commit();
+}
+
+void Backend::setSinglePageMode(bool singlePage) {
+    if (m_singlePageMode == singlePage)
+        return;
+    m_singlePageMode = singlePage;
+    emit readingStateChanged();
+    scheduleReadingStateSave();
+}
+
+QVariantMap Backend::paperReadingState(const QString &papisId) const {
+    const auto it = m_readingStates.constFind(papisId);
+    if (it == m_readingStates.constEnd())
+        return {};
+    return {
+        {QStringLiteral("page"), it->page},
+        {QStringLiteral("zoom"), it->zoom}
+    };
+}
+
+void Backend::savePaperReadingState(const QString &papisId, int page, double zoom) {
+    if (papisId.isEmpty())
+        return;
+    const int clampedPage = std::max(0, page);
+    const double clampedZoom = std::clamp(std::round(zoom * 100.0) / 100.0, 0.5, 3.0);
+    const auto it = m_readingStates.constFind(papisId);
+    if (it != m_readingStates.constEnd() && it->page == clampedPage && std::abs(it->zoom - clampedZoom) < 0.001)
+        return;
+    m_readingStates.insert(papisId, {clampedPage, clampedZoom, QDateTime::currentSecsSinceEpoch()});
+    scheduleReadingStateSave();
 }
 
 void Backend::discoverExternalApps() {
@@ -487,8 +608,10 @@ void Backend::searchPdf(const QString &query) {
             }
             self->m_pdfSearchCurrent = self->m_pdfSearchHits.isEmpty() ? -1 : 0;
             emit self->pdfSearchChanged();
-            if (self->m_pdfSearchCurrent >= 0)
-                emit self->pdfSearchHitReady(self->m_pdfSearchHits[0].pageIndex);
+            if (self->m_pdfSearchCurrent >= 0) {
+                const PdfSearchHit &firstHit = self->m_pdfSearchHits[0];
+                emit self->pdfSearchHitReady(firstHit.pageIndex, firstHit.y);
+            }
         }, Qt::QueuedConnection);
     });
 }
@@ -498,9 +621,9 @@ int Backend::nextPdfSearchHit() {
         return -1;
     m_pdfSearchCurrent = (m_pdfSearchCurrent + 1) % m_pdfSearchHits.size();
     emit pdfSearchChanged();
-    const int page = m_pdfSearchHits[m_pdfSearchCurrent].pageIndex;
-    emit pdfSearchHitReady(page);
-    return page;
+    const PdfSearchHit &hit = m_pdfSearchHits[m_pdfSearchCurrent];
+    emit pdfSearchHitReady(hit.pageIndex, hit.y);
+    return hit.pageIndex;
 }
 
 int Backend::prevPdfSearchHit() {
@@ -508,9 +631,9 @@ int Backend::prevPdfSearchHit() {
         return -1;
     m_pdfSearchCurrent = (m_pdfSearchCurrent - 1 + m_pdfSearchHits.size()) % m_pdfSearchHits.size();
     emit pdfSearchChanged();
-    const int page = m_pdfSearchHits[m_pdfSearchCurrent].pageIndex;
-    emit pdfSearchHitReady(page);
-    return page;
+    const PdfSearchHit &hit = m_pdfSearchHits[m_pdfSearchCurrent];
+    emit pdfSearchHitReady(hit.pageIndex, hit.y);
+    return hit.pageIndex;
 }
 
 void Backend::clearPdfSearch() {

@@ -46,6 +46,7 @@ ApplicationWindow {
             backend.releasePdfCache()
     }
     property bool showOutline: false
+    property bool resizingPane: false
     property string toastMessage: ""
 
     readonly property bool typing: docListPane.searchFocused || pdfPane.inputFocused || help.opened
@@ -80,6 +81,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; enabled: !help.opened; onActivated: docListPane.focusSearch() }
     Shortcut { sequence: "Ctrl+Shift+F"; enabled: !help.opened && win.showPreview && pdfPane.showingPdf; onActivated: pdfPane.openPdfSearch() }
     Shortcut { sequence: "F"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf; onActivated: pdfPane.openPdfSearch() }
+    Shortcut { sequence: "N"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf && backend.pdfSearchCount > 0; onActivated: backend.nextPdfSearchHit() }
+    Shortcut { sequence: "Shift+N"; enabled: !win.typing && win.showPreview && pdfPane.showingPdf && backend.pdfSearchCount > 0; onActivated: backend.prevPdfSearchHit() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: { backend.reload(); win.showToast(qsTr("Reloaded")) } }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.setIncludeSubfolders(!backend.includeSubfolders) }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: backend.toggleCurrentPin() }
@@ -191,6 +194,8 @@ ApplicationWindow {
             handle: Rectangle {
                 implicitWidth: 1
                 color: SplitHandle.hovered || SplitHandle.pressed ? theme.accent : win.dividerColor
+                property bool handlePressed: SplitHandle.pressed
+                onHandlePressedChanged: win.resizingPane = handlePressed
             }
 
             // Pane 1: Collection tree (Group A left)
@@ -248,6 +253,7 @@ ApplicationWindow {
                 SplitView.minimumWidth: 300
                 active: win.activePane === 2
                 outlineVisible: outlinePane.visible
+                resizingPane: win.resizingPane
                 canvasColor: win.pdfCanvasColor
                 dividerColor: win.dividerColor
                 mutedColor: win.mutedColor
@@ -303,6 +309,7 @@ ApplicationWindow {
                     { keys: "h / l", action: qsTr("Switch pane or fold collection") },
                     { keys: "/", action: qsTr("Search papers") },
                     { keys: "f", action: qsTr("Find in PDF") },
+                    { keys: "n / N", action: qsTr("Next / previous PDF match") },
                     { keys: "p", action: qsTr("Pin or unpin paper") },
                     { keys: "s", action: qsTr("Toggle subfolders") },
                     { keys: "t", action: qsTr("Toggle PDF outline") },

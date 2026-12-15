@@ -356,6 +356,29 @@ private slots:
         QCOMPARE(backend.currentPaper().value("year").toString(), QStringLiteral("1972"));
     }
 
+    void readingStatePersistsAcrossRestart() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 4));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
+        const QString statePath = dir.filePath("reading_state.json");
+        QVERIFY(createSampleDb(dbPath, dir.path()));
+
+        {
+            Backend first(nullptr, dbPath, pinsPath, journalsPath, nullptr, statePath);
+            QTRY_COMPARE(first.totalCount(), 3);
+            first.setSinglePageMode(true);
+            first.savePaperReadingState(QStringLiteral("id1"), 2, 1.35);
+        }
+
+        Backend reopened(nullptr, dbPath, pinsPath, journalsPath, nullptr, statePath);
+        QVERIFY(reopened.singlePageMode());
+        const QVariantMap st = reopened.paperReadingState(QStringLiteral("id1"));
+        QCOMPARE(st.value(QStringLiteral("page")).toInt(), 2);
+        QVERIFY(qAbs(st.value(QStringLiteral("zoom")).toDouble() - 1.35) < 0.01);
+    }
+
     void pdfStoreLabelsAndSearch() {
         QTemporaryDir dir;
         const QString pdfPath = dir.filePath("sample.pdf");
@@ -634,6 +657,45 @@ private slots:
         QTest::keyClick(window, 'v');
         QTRY_VERIFY(pdfView->isVisible());
 
+        // Fullscreen-like wide window: side whitespace exists around the PDF page, so
+        // changing the PDF pane width (toggling TreePane '[' or OutlinePane 't') must NOT
+        // scale the page or trigger a new renderWidth.
+        window->resize(1920, 1080);
+        QTest::qWait(220);
+        QTRY_VERIFY(pdfView->width() > 1100);
+        const int contPageWidthBefore = pdfView->property("pageWidth").toInt();
+        const int contRenderWidthBefore = pdfView->property("renderWidth").toInt();
+        QVERIFY(contPageWidthBefore > 0 && contPageWidthBefore < pdfView->width() - 100);
+        QTest::keyClick(window, '[');
+        QTRY_VERIFY(!window->property("showTree").toBool());
+        QTest::qWait(220);
+        QCOMPARE(pdfView->property("pageWidth").toInt(), contPageWidthBefore);
+        QCOMPARE(pdfView->property("renderWidth").toInt(), contRenderWidthBefore);
+        QTest::keyClick(window, '[');
+        QTRY_VERIFY(window->property("showTree").toBool());
+
+        // In-PDF search with n / Shift+N keyboard navigation.
+        backend.searchPdf(QStringLiteral("aerostatic"));
+        QTRY_COMPARE(backend.pdfSearchCount(), 3);
+        QCOMPARE(backend.pdfSearchCurrent(), 0);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 0);
+        QTest::keyClick(window, 'n');
+        QCOMPARE(backend.pdfSearchCurrent(), 1);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 1);
+        QTest::keyClick(window, 'N', Qt::ShiftModifier);
+        QCOMPARE(backend.pdfSearchCurrent(), 0);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 0);
+        backend.clearPdfSearch();
+
+        // Reading state restores page when switching away and back to the same paper.
+        QMetaObject::invokeMethod(pdfPane, "goToPage", Q_ARG(QVariant, 2), Q_ARG(QVariant, false));
+        QCOMPARE(pdfPane->property("currentPage").toInt(), 2);
+        backend.selectPaper(1);
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+        backend.selectPaper(0);
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+        QTRY_COMPARE(pdfPane->property("currentPage").toInt(), 2);
+
         // Down moves selection; 'p' pins current paper; 't' opens outline; ']' hides & restores right group remembering outline.
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(backend.currentPaperIndex(), 1);
@@ -670,9 +732,8 @@ private slots:
         QTest::keyClick(window, '[');
         QVERIFY(!window->property("showTree").toBool());
         QTRY_VERIFY(expandTreeBtn->isVisible() && expandTreeBtn->width() > 0);
-        const QPointF treePosHidden = expandTreeBtn->mapToScene(QPointF(0, 0));
-        QCOMPARE(qRound(treePosHidden.x()), qRound(treePosShown.x()));
-        QCOMPARE(qRound(treePosHidden.y()), qRound(treePosShown.y()));
+        QTRY_COMPARE(qRound(expandTreeBtn->mapToScene(QPointF(0, 0)).x()), qRound(treePosShown.x()));
+        QTRY_COMPARE(qRound(expandTreeBtn->mapToScene(QPointF(0, 0)).y()), qRound(treePosShown.y()));
         QTest::keyClick(window, '[');
         QVERIFY(window->property("showTree").toBool());
 

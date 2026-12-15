@@ -49,13 +49,15 @@ class Backend : public QObject {
     Q_PROPERTY(int pdfSearchCurrent READ pdfSearchCurrent NOTIFY pdfSearchChanged)
     Q_PROPERTY(bool pdfSearching READ pdfSearching NOTIFY pdfSearchChanged)
     Q_PROPERTY(QVariantMap pdfSearchHighlights READ pdfSearchHighlights NOTIFY pdfSearchChanged)
+    Q_PROPERTY(bool singlePageMode READ singlePageMode WRITE setSinglePageMode NOTIFY readingStateChanged)
 
 public:
     explicit Backend(std::shared_ptr<PdfStore> pdfStore = nullptr,
                      const QString &databasePathOverride = {},
                      const QString &pinsPathOverride = {},
                      const QString &journalsPathOverride = {},
-                     QObject *parent = nullptr);
+                     QObject *parent = nullptr,
+                     const QString &statePathOverride = {});
     ~Backend() override;
 
     QAbstractItemModel *collectionsModel() { return &m_collectionsModel; }
@@ -90,6 +92,7 @@ public:
     int pdfSearchCurrent() const { return m_pdfSearchCurrent; }
     bool pdfSearching() const { return m_pdfSearching; }
     QVariantMap pdfSearchHighlights() const { return m_pdfSearchHighlights; }
+    bool singlePageMode() const { return m_singlePageMode; }
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE void selectCollection(const QString &path);
@@ -113,6 +116,11 @@ public:
     Q_INVOKABLE void prefetchPdfPage(int pageIndex, int targetWidth);
     Q_INVOKABLE void releasePdfCache();
 
+    // Lightweight per-paper and global reading state persistence.
+    Q_INVOKABLE void setSinglePageMode(bool singlePage);
+    Q_INVOKABLE QVariantMap paperReadingState(const QString &papisId) const;
+    Q_INVOKABLE void savePaperReadingState(const QString &papisId, int page, double zoom);
+
     // In-PDF text search.
     Q_INVOKABLE void searchPdf(const QString &query);
     Q_INVOKABLE int nextPdfSearchHit();
@@ -134,20 +142,31 @@ signals:
     void selectionChanged();
     void pdfChanged();
     void pdfSearchChanged();
-    void pdfSearchHitReady(int pageIndex);
+    void pdfSearchHitReady(int pageIndex, double yRatio);
+    void readingStateChanged();
 
 private:
+    struct ReadingState {
+        int page = 0;
+        double zoom = 1.0;
+        qint64 updatedAt = 0;
+    };
+
     void applyLoadedResult(int generation, PapisDb::LoadResult result);
     void refilter(const QString &preferredPapisId = {});
     void loadCurrentPdf();
     void loadPins();
     void savePins() const;
+    void loadReadingState();
+    void scheduleReadingStateSave();
+    void saveReadingState();
     void discoverExternalApps();
     void armWatcher();
 
     std::shared_ptr<PdfStore> m_pdfStore;
     QString m_dbPathOverride;
     QString m_pinsPath;
+    QString m_statePath;
     QString m_journalsPath;
     QString m_libraryDir;
     QString m_dbPath;
@@ -187,6 +206,11 @@ private:
     QVariantMap m_pdfSearchHighlights;
     int m_pdfSearchGen = 0;
     std::shared_ptr<std::atomic_bool> m_pdfSearchCancel;
+
+    QHash<QString, ReadingState> m_readingStates;
+    bool m_singlePageMode = false;
+    bool m_stateDirty = false;
+    QTimer m_stateSaveTimer;
 
     QFileSystemWatcher m_watcher;
     QTimer m_reloadDebounce;

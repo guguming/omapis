@@ -12,11 +12,17 @@ Rectangle {
     required property color dividerColor
     required property color mutedColor
 
+    property bool resizingPane: false
     property real zoom: 1.0
+    property bool customZoom: false
+    property real zoomAnchorWidth: 0
     property bool showInfo: false
-    property bool singlePageMode: false
+    readonly property bool singlePageMode: backend.singlePageMode
     property int currentPage: 0
     property bool pdfSearchOpen: false
+    property bool restoringState: false
+    property int scrollDirection: 1
+    property int lastPageForDir: 0
 
     readonly property bool inputFocused: pageInput.activeFocus || pdfSearchInput.activeFocus
     readonly property bool hasPaper: backend.currentPaperIndex >= 0
@@ -33,6 +39,37 @@ Rectangle {
     signal toastRequested(string message)
 
     color: root.canvasColor
+
+    function quantizeRenderWidth(px) {
+        return Math.max(256, Math.ceil(px / 64) * 64)
+    }
+
+    function currentFitWidth() {
+        return root.singlePageMode ? singlePageFlick.fitWidth : pdfList.fitWidth
+    }
+
+    function persistReadingState() {
+        if (root.restoringState || !root.hasPdf || backend.pdfPageCount <= 0)
+            return
+        const papisId = backend.currentPaper.papisId || ""
+        if (papisId !== "")
+            backend.savePaperReadingState(papisId, root.currentPage, root.zoom)
+    }
+
+    onResizingPaneChanged: {
+        if (!resizingPane) {
+            if (pdfList.visible && pdfList.width > 0 && pdfList.renderWidth !== pdfList.desiredRenderWidth) {
+                pdfRenderDebounce.stop()
+                pdfList.renderWidth = pdfList.desiredRenderWidth
+            }
+            if (singlePageFlick.visible && singlePageFlick.width > 0 && singlePageFlick.height > 0
+                && singlePageFlick.renderWidth !== singlePageFlick.desiredRenderWidth) {
+                singleRenderDebounce.stop()
+                singlePageFlick.renderWidth = singlePageFlick.desiredRenderWidth
+            }
+            Qt.callLater(root.prefetchNeighbors)
+        }
+    }
 
     function currentPageLabel() {
         if (backend.pdfPageCount <= 0 || backend.pdfRevision <= 0)
@@ -61,6 +98,33 @@ Rectangle {
         }
     }
 
+    function goToSearchHit(pageIndex, yRatio) {
+        if (backend.pdfPageCount <= 0)
+            return
+        const clamped = Math.max(0, Math.min(backend.pdfPageCount - 1, pageIndex))
+        root.goToPage(clamped, false)
+        if (yRatio === undefined || yRatio < 0)
+            return
+        Qt.callLater(function() {
+            if (root.singlePageMode) {
+                const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
+                if (maxY > 0) {
+                    const desired = singleSheet.y + yRatio * singleSheet.height - singlePageFlick.height * 0.35
+                    singlePageFlick.contentY = Math.max(0, Math.min(maxY, desired))
+                }
+            } else {
+                pdfList.positionViewAtIndex(clamped, ListView.Beginning)
+                const pageH = Math.round(pdfList.pageWidth * backend.pdfPageRatio(clamped))
+                const offset = yRatio * pageH - pdfList.height * 0.35
+                if (offset > 0) {
+                    const minY = pdfList.originY - pdfList.topMargin
+                    const maxY = Math.max(minY, pdfList.originY + pdfList.contentHeight - pdfList.height + pdfList.bottomMargin)
+                    pdfList.contentY = Math.max(minY, Math.min(maxY, pdfList.contentY + offset))
+                }
+            }
+        })
+    }
+
     function submitPageInput() {
         const target = backend.resolvePageInput(pageInput.text)
         if (target >= 0) {
@@ -72,8 +136,10 @@ Rectangle {
     }
 
     function toggleSinglePageMode() {
-        root.singlePageMode = !root.singlePageMode
+        backend.setSinglePageMode(!backend.singlePageMode)
         root.singlePageWheelAccum = 0
+        if (root.customZoom)
+            root.zoomAnchorWidth = root.currentFitWidth()
         if (root.singlePageMode) {
             singlePageFlick.contentY = 0
         } else {
@@ -106,6 +172,13 @@ Rectangle {
         const centerRatio = keepContinuousScroll
             ? (pdfList.contentY + pdfList.height * 0.5) / pdfList.contentHeight
             : 0
+        if (Math.abs(clamped - 1.0) < 0.001) {
+            root.customZoom = false
+            root.zoomAnchorWidth = 0
+        } else if (!root.customZoom) {
+            root.zoomAnchorWidth = root.currentFitWidth()
+            root.customZoom = true
+        }
         root.zoom = clamped
         if (keepContinuousScroll) {
             Qt.callLater(function() {
@@ -117,6 +190,7 @@ Rectangle {
                 }
             })
         }
+        root.persistReadingState()
     }
 
     function zoomIn() {
@@ -161,15 +235,18 @@ Rectangle {
     }
 
     function prefetchNeighbors() {
-        if (!root.showingPdf || backend.pdfRevision <= 0 || backend.pdfPageCount <= 1)
+        if (!root.showingPdf || root.resizingPane || backend.pdfRevision <= 0 || backend.pdfPageCount <= 1)
             return
         const rw = root.singlePageMode ? singlePageFlick.renderWidth : pdfList.renderWidth
         if (rw <= 0)
             return
-        if (root.currentPage + 1 < backend.pdfPageCount)
-            backend.prefetchPdfPage(root.currentPage + 1, rw)
-        if (root.currentPage - 1 >= 0)
-            backend.prefetchPdfPage(root.currentPage - 1, rw)
+        const dir = root.scrollDirection >= 0 ? 1 : -1
+        const order = [root.currentPage + dir, root.currentPage + 2 * dir, root.currentPage - dir]
+        for (let i = 0; i < order.length; ++i) {
+            const p = order[i]
+            if (p >= 0 && p < backend.pdfPageCount)
+                backend.prefetchPdfPage(p, rw)
+        }
     }
 
     function scrollBy(pixels) {
@@ -198,26 +275,77 @@ Rectangle {
     Connections {
         target: backend
         function onPdfChanged() {
-            root.currentPage = 0
             root.singlePageWheelAccum = 0
-            pdfList.contentY = -pdfList.topMargin
+            root.scrollDirection = 1
+            if (backend.pdfPageCount <= 0) {
+                root.restoringState = true
+                root.currentPage = 0
+                root.lastPageForDir = 0
+                pdfList.contentY = -pdfList.topMargin
+                if (!pageInput.activeFocus)
+                    pageInput.text = root.currentPageLabel()
+                root.restoringState = false
+                return
+            }
+
+            root.restoringState = true
+            const papisId = backend.currentPaper.papisId || ""
+            const saved = papisId !== "" ? backend.paperReadingState(papisId) : ({})
+            const savedPage = (saved && saved.page !== undefined)
+                ? Math.max(0, Math.min(backend.pdfPageCount - 1, saved.page))
+                : 0
+            const savedZoom = (saved && saved.zoom !== undefined)
+                ? Math.max(0.5, Math.min(3.0, saved.zoom))
+                : 1.0
+
+            if (Math.abs(savedZoom - 1.0) < 0.001) {
+                root.customZoom = false
+                root.zoomAnchorWidth = 0
+                root.zoom = 1.0
+            } else {
+                root.zoomAnchorWidth = root.currentFitWidth()
+                root.customZoom = true
+                root.zoom = savedZoom
+            }
+
+            root.currentPage = savedPage
+            root.lastPageForDir = savedPage
             if (!pageInput.activeFocus)
                 pageInput.text = root.currentPageLabel()
-            Qt.callLater(root.prefetchNeighbors)
+
+            if (root.singlePageMode) {
+                singlePageFlick.contentY = 0
+                root.restoringState = false
+                Qt.callLater(root.prefetchNeighbors)
+            } else {
+                Qt.callLater(function() {
+                    if (savedPage > 0 && pdfList.count > savedPage)
+                        pdfList.positionViewAtIndex(savedPage, ListView.Beginning)
+                    else
+                        pdfList.contentY = -pdfList.topMargin
+                    root.restoringState = false
+                    root.prefetchNeighbors()
+                })
+            }
         }
         function onSelectionChanged() {
             infoFlick.contentY = 0
             root.pdfSearchOpen = false
             pdfSearchInput.text = ""
         }
-        function onPdfSearchHitReady(pageIndex) {
-            root.goToPage(pageIndex)
+        function onPdfSearchHitReady(pageIndex, yRatio) {
+            root.goToSearchHit(pageIndex, yRatio)
         }
     }
 
     onCurrentPageChanged: {
+        if (root.currentPage !== root.lastPageForDir) {
+            root.scrollDirection = root.currentPage < root.lastPageForDir ? -1 : 1
+            root.lastPageForDir = root.currentPage
+        }
         if (!pageInput.activeFocus)
             pageInput.text = root.currentPageLabel()
+        root.persistReadingState()
         Qt.callLater(root.prefetchNeighbors)
     }
 
@@ -680,38 +808,68 @@ Rectangle {
                 bottomMargin: 18
                 cacheBuffer: 900
                 model: backend.pdfPageCount
+                contentWidth: Math.max(width, pageWidth + 32)
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 onContentYChanged: {
-                    if (!visible || count === 0)
+                    if (!visible || count === 0 || root.restoringState)
                         return
-                    const idx = indexAt(width / 2, contentY + height * 0.25)
+                    const idx = indexAt(contentX + width / 2, contentY + height * 0.25)
                     if (idx >= 0 && idx !== root.currentPage)
                         root.currentPage = idx
                 }
 
-                readonly property int pageWidth: Math.max(240, Math.round((width - 32) * root.zoom))
-                readonly property int desiredRenderWidth: Math.max(200, Math.round(pageWidth * root.dpr))
+                // In wide/fullscreen windows, cap auto-fit width to a comfortable reading
+                // proportion so side margins remain stable when resizing the PDF pane.
+                readonly property real availW: Math.max(240, width - 32)
+                readonly property real comfortMaxW: height > 0
+                    ? Math.max(760, Math.round((height - 28) / Math.max(0.2, backend.pdfDefaultPageRatio) * 1.15))
+                    : availW
+                readonly property real fitWidth: Math.min(availW, comfortMaxW)
+                readonly property int pageWidth: {
+                    if (!root.customZoom)
+                        return Math.max(240, Math.round(fitWidth))
+                    const anchor = root.zoomAnchorWidth > 0 ? root.zoomAnchorWidth : fitWidth
+                    const target = Math.max(200, Math.round(anchor * root.zoom))
+                    return root.zoom <= 1.0 ? Math.min(target, Math.round(availW)) : target
+                }
+                readonly property int desiredRenderWidth: root.quantizeRenderWidth(pageWidth * root.dpr)
                 property int renderWidth: 0
 
+                onVisibleChanged: {
+                    if (visible && width > 0 && renderWidth !== desiredRenderWidth) {
+                        pdfRenderDebounce.stop()
+                        renderWidth = desiredRenderWidth
+                    }
+                }
                 onWidthChanged: {
-                    if (width > 0 && renderWidth === 0)
+                    if (visible && width > 0 && renderWidth === 0)
                         renderWidth = desiredRenderWidth
                 }
                 onDesiredRenderWidthChanged: {
-                    if (width <= 0)
+                    if (!visible || width <= 0)
                         return
-                    if (renderWidth === 0)
+                    if (renderWidth === 0) {
                         renderWidth = desiredRenderWidth
-                    else
-                        pdfRenderDebounce.restart()
+                    } else if (desiredRenderWidth !== renderWidth) {
+                        if (root.resizingPane)
+                            pdfRenderDebounce.stop()
+                        else
+                            pdfRenderDebounce.restart()
+                    }
                 }
-                onRenderWidthChanged: Qt.callLater(root.prefetchNeighbors)
+                onRenderWidthChanged: {
+                    if (visible)
+                        Qt.callLater(root.prefetchNeighbors)
+                }
 
                 Timer {
                     id: pdfRenderDebounce
-                    interval: 80
-                    onTriggered: pdfList.renderWidth = pdfList.desiredRenderWidth
+                    interval: 160
+                    onTriggered: {
+                        if (pdfList.visible && !root.resizingPane)
+                            pdfList.renderWidth = pdfList.desiredRenderWidth
+                    }
                 }
 
                 delegate: Item {
@@ -724,19 +882,19 @@ Rectangle {
                     readonly property int sheetWidth: pdfList.pageWidth
                     readonly property int sheetHeight: Math.round(sheetWidth * ratio)
 
-                    width: pdfList.width
+                    width: Math.max(pdfList.width, sheetWidth + 32)
                     height: sheetHeight
 
                     PdfPageSheet {
                         x: Math.round((parent.width - width) / 2)
                         width: pageDelegate.sheetWidth
                         height: pageDelegate.sheetHeight
+                        pdfRevision: backend.pdfRevision
                         pageIndex: pageDelegate.index
+                        renderWidth: pdfList.renderWidth
+                        renderActive: pdfList.visible
                         dividerColor: root.dividerColor
                         loadingLabel: String(pageDelegate.index + 1)
-                        imageSource: (backend.pdfRevision > 0 && pdfList.renderWidth > 0)
-                            ? ("image://pdf/" + backend.pdfRevision + "/" + pageDelegate.index + "/" + pdfList.renderWidth)
-                            : ""
                     }
 
                     MouseArea {
@@ -781,36 +939,58 @@ Rectangle {
                 readonly property real pageRatio: (backend.pdfRevision > 0 && root.currentPage >= 0 && root.currentPage < backend.pdfPageCount)
                     ? backend.pdfPageRatio(root.currentPage)
                     : backend.pdfDefaultPageRatio
-                readonly property real fitWidthByW: Math.max(220, width - 28)
+                readonly property real availW: Math.max(220, width - 28)
                 readonly property real fitWidthByH: Math.max(220, (height - 28) / Math.max(0.2, pageRatio))
-                readonly property real baseWidth: Math.min(fitWidthByW, fitWidthByH)
-                readonly property int sheetWidth: Math.max(200, Math.round(baseWidth * root.zoom))
+                readonly property real fitWidth: Math.min(availW, fitWidthByH)
+                readonly property int sheetWidth: {
+                    if (!root.customZoom)
+                        return Math.max(200, Math.round(fitWidth))
+                    const anchor = root.zoomAnchorWidth > 0 ? root.zoomAnchorWidth : fitWidth
+                    const target = Math.max(200, Math.round(anchor * root.zoom))
+                    return root.zoom <= 1.0 ? Math.min(target, Math.round(availW)) : target
+                }
                 readonly property int sheetHeight: Math.round(sheetWidth * pageRatio)
-                readonly property int desiredRenderWidth: Math.max(200, Math.round(sheetWidth * root.dpr))
+                readonly property int desiredRenderWidth: root.quantizeRenderWidth(sheetWidth * root.dpr)
                 property int renderWidth: 0
 
+                onVisibleChanged: {
+                    if (visible && width > 0 && height > 0 && renderWidth !== desiredRenderWidth) {
+                        singleRenderDebounce.stop()
+                        renderWidth = desiredRenderWidth
+                    }
+                }
                 onWidthChanged: {
-                    if (width > 0 && height > 0 && renderWidth === 0)
+                    if (visible && width > 0 && height > 0 && renderWidth === 0)
                         renderWidth = desiredRenderWidth
                 }
                 onHeightChanged: {
-                    if (width > 0 && height > 0 && renderWidth === 0)
+                    if (visible && width > 0 && height > 0 && renderWidth === 0)
                         renderWidth = desiredRenderWidth
                 }
                 onDesiredRenderWidthChanged: {
-                    if (width <= 0 || height <= 0)
+                    if (!visible || width <= 0 || height <= 0)
                         return
-                    if (renderWidth === 0)
+                    if (renderWidth === 0) {
                         renderWidth = desiredRenderWidth
-                    else
-                        singleRenderDebounce.restart()
+                    } else if (desiredRenderWidth !== renderWidth) {
+                        if (root.resizingPane)
+                            singleRenderDebounce.stop()
+                        else
+                            singleRenderDebounce.restart()
+                    }
                 }
-                onRenderWidthChanged: Qt.callLater(root.prefetchNeighbors)
+                onRenderWidthChanged: {
+                    if (visible)
+                        Qt.callLater(root.prefetchNeighbors)
+                }
 
                 Timer {
                     id: singleRenderDebounce
-                    interval: 80
-                    onTriggered: singlePageFlick.renderWidth = singlePageFlick.desiredRenderWidth
+                    interval: 160
+                    onTriggered: {
+                        if (singlePageFlick.visible && !root.resizingPane)
+                            singlePageFlick.renderWidth = singlePageFlick.desiredRenderWidth
+                    }
                 }
 
                 PdfPageSheet {
@@ -819,13 +999,12 @@ Rectangle {
                     y: Math.max(14, Math.round((singlePageFlick.contentHeight - height) / 2))
                     width: singlePageFlick.sheetWidth
                     height: singlePageFlick.sheetHeight
+                    pdfRevision: backend.pdfRevision
                     pageIndex: root.currentPage
+                    renderWidth: singlePageFlick.renderWidth
+                    renderActive: singlePageFlick.visible
                     dividerColor: root.dividerColor
                     loadingLabel: root.currentPageLabel()
-                    imageSource: (root.showingPdf && root.singlePageMode && backend.pdfRevision > 0
-                                  && backend.pdfPageCount > 0 && singlePageFlick.renderWidth > 0)
-                        ? ("image://pdf/" + backend.pdfRevision + "/" + root.currentPage + "/" + singlePageFlick.renderWidth)
-                        : ""
                 }
 
                 MouseArea {
@@ -930,7 +1109,14 @@ Rectangle {
                         selectionColor: theme.accent
                         selectedTextColor: theme.accentForeground
                         clip: true
-                        Keys.onEscapePressed: root.closePdfSearch()
+                        Keys.onEscapePressed: {
+                            if (backend.pdfSearchCount > 0) {
+                                pdfSearchInput.focus = false
+                                root.paneActivated()
+                            } else {
+                                root.closePdfSearch()
+                            }
+                        }
                         Keys.onReturnPressed: function(event) {
                             if (text.trim() !== backend.pdfSearchQuery) {
                                 backend.searchPdf(text)

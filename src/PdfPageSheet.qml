@@ -4,24 +4,59 @@ import QtQuick.Controls
 Rectangle {
     id: sheet
 
+    required property int pdfRevision
     required property int pageIndex
-    required property string imageSource
+    required property int renderWidth
+    required property bool renderActive
     required property string loadingLabel
     required property color dividerColor
+
+    readonly property string targetSource: (renderActive && pdfRevision > 0 && renderWidth > 0)
+        ? ("image://pdf/" + pdfRevision + "/" + pageIndex + "/" + renderWidth)
+        : ""
+
+    property string committedSource: ""
+    property int committedRevision: -1
+    property int committedPage: -1
+    readonly property bool hasCommittedForPage: committedSource !== ""
+        && committedRevision === pdfRevision
+        && committedPage === pageIndex
 
     color: "#ffffff"
     border.width: 1
     border.color: sheet.dividerColor
 
+    // Keep the previously rendered resolution stretched underneath while a new
+    // width is decoding for the same (revision, pageIndex) to avoid white flashes.
     Image {
-        id: pageImg
+        id: prevImg
         anchors.fill: parent
         asynchronous: true
         cache: false
         smooth: true
         mipmap: false
         fillMode: Image.Stretch
-        source: sheet.imageSource
+        visible: sheet.hasCommittedForPage
+        source: sheet.hasCommittedForPage ? sheet.committedSource : ""
+    }
+
+    Image {
+        id: currImg
+        anchors.fill: parent
+        asynchronous: true
+        cache: false
+        smooth: true
+        mipmap: false
+        fillMode: Image.Stretch
+        visible: status === Image.Ready
+        source: sheet.targetSource
+        onStatusChanged: {
+            if (status === Image.Ready && sheet.targetSource !== "") {
+                sheet.committedSource = sheet.targetSource
+                sheet.committedRevision = sheet.pdfRevision
+                sheet.committedPage = sheet.pageIndex
+            }
+        }
     }
 
     // Search hit highlight rectangles
@@ -43,7 +78,7 @@ Rectangle {
 
     Label {
         anchors.centerIn: parent
-        visible: pageImg.status === Image.Loading
+        visible: currImg.status === Image.Loading && !(sheet.hasCommittedForPage && prevImg.status === Image.Ready)
         text: sheet.loadingLabel
         font.pixelSize: 18
         color: "#999999"
