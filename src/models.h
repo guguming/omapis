@@ -82,6 +82,7 @@ public:
     const PaperItem *paperAt(int row) const;
     int rowOfPapisId(const QString &papisId) const;
     QVariantMap paperMapAt(int row) const;
+    static QVariantMap paperToMap(const PaperItem &paper, bool pinned);
 
 private:
     const QVector<PaperItem> *m_allPapers = nullptr;

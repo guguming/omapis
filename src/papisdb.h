@@ -13,6 +13,7 @@ struct PaperItem {
     QString typeCategory; // article | thesis | patent | conference | book | other
     QString title;
     QString author;
+    QStringList authors;
     QString shortAuthor;
     QString year;
     QString venue;
@@ -24,6 +25,7 @@ struct PaperItem {
     QString timeAdded;
     QString docFolder;
     QString pdfPath;
+    QStringList files;
     int fileCount = 0;
     QStringList tags;
     QStringList collectionPaths;
@@ -70,4 +72,8 @@ public:
 
     // Formats a compact author label (first author surname or CJK name, plus et al./等).
     static QString formatShortAuthor(const QString &author, const QString &firstFamily);
+
+    // Formats the full author list for the Info view according to UI language
+    // (comma-separated in Chinese UI; single final "and" in English/other UI).
+    static QString formatAuthors(const QStringList &authors, const QString &language);
 };

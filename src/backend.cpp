@@ -346,7 +346,7 @@ void Backend::applyLoadedResult(int generation, PapisDb::LoadResult result) {
     m_collectionsModel.setSelectedPath(m_selectedCollection);
 
     emit libraryChanged();
-    refilter(m_currentPapisId);
+    refilter(m_currentPapisId, !m_currentPapisId.isEmpty());
 }
 
 void Backend::selectCollection(const QString &path) {
@@ -354,7 +354,7 @@ void Backend::selectCollection(const QString &path) {
         return;
     m_selectedCollection = path;
     m_collectionsModel.setSelectedPath(path);
-    refilter(m_currentPapisId);
+    refilter(m_currentPapisId, true);
 }
 
 void Backend::selectCollectionRow(int row) {
@@ -391,14 +391,14 @@ void Backend::setIncludeSubfolders(bool include) {
         return;
     m_includeSubfolders = include;
     m_collectionsModel.setIncludeSubfolders(include);
-    refilter(m_currentPapisId);
+    refilter(m_currentPapisId, true);
 }
 
 void Backend::setSearchQuery(const QString &query) {
     if (m_searchQuery == query)
         return;
     m_searchQuery = query;
-    refilter(m_currentPapisId);
+    refilter(m_currentPapisId, true);
 }
 
 void Backend::setSortBy(const QString &sortBy) {
@@ -409,14 +409,14 @@ void Backend::setSortBy(const QString &sortBy) {
         return;
     m_sortBy = normalized;
     m_sortAscending = (normalized == QLatin1String("title"));
-    refilter(m_currentPapisId);
+    refilter(m_currentPapisId, true);
 }
 
 void Backend::setSortAscending(bool ascending) {
     if (m_sortAscending == ascending)
         return;
     m_sortAscending = ascending;
-    refilter(m_currentPapisId);
+    refilter(m_currentPapisId, true);
 }
 
 void Backend::toggleSortOrder() {
@@ -432,7 +432,7 @@ void Backend::togglePin(const QString &papisId) {
     else
         m_pinnedIds.prepend(papisId);
     savePins();
-    refilter(m_currentPapisId);
+    refilter(m_currentPapisId, true);
 }
 
 void Backend::toggleCurrentPin() {
@@ -440,10 +440,48 @@ void Backend::toggleCurrentPin() {
         togglePin(m_currentPapisId);
 }
 
-void Backend::refilter(const QString &preferredPapisId) {
+const PaperItem *Backend::findPaperById(const QString &papisId) const {
+    if (papisId.isEmpty())
+        return nullptr;
+    for (const PaperItem &paper : m_allPapers) {
+        if (paper.papisId == papisId)
+            return &paper;
+    }
+    return nullptr;
+}
+
+QString Backend::activePdfPath() const {
+    if (!m_activeFilePath.isEmpty())
+        return m_activeFilePath;
+    return m_currentPaper.value(QStringLiteral("pdfPath")).toString();
+}
+
+void Backend::refilter(const QString &preferredPapisId, bool preserveCurrent) {
     m_papersModel.applyFilter(m_selectedCollection, m_includeSubfolders,
                               m_searchQuery, m_sortBy, m_sortAscending, m_pinnedIds);
     emit filterChanged();
+
+    if (preserveCurrent && !m_currentPapisId.isEmpty()) {
+        if (const PaperItem *existing = findPaperById(m_currentPapisId)) {
+            const int newRow = m_papersModel.rowOfPapisId(m_currentPapisId);
+            const QVariantMap newMap = PaperListModel::paperToMap(*existing, m_pinnedIds.contains(existing->papisId));
+            const QString newActive = (!m_activeFilePath.isEmpty() && existing->files.contains(m_activeFilePath))
+                ? m_activeFilePath
+                : existing->pdfPath;
+            const bool activeChanged = (newActive != m_activeFilePath);
+            if (newRow != m_currentPaperIndex || newMap != m_currentPaper || activeChanged) {
+                m_currentPaperIndex = newRow;
+                m_currentPaper = newMap;
+                m_activeFilePath = newActive;
+                emit selectionChanged();
+            }
+            if (activeChanged) {
+                clearPdfSearch();
+                loadCurrentPdf();
+            }
+            return;
+        }
+    }
 
     if (m_papersModel.rowCount() == 0) {
         selectPaper(-1);
@@ -457,10 +495,11 @@ void Backend::refilter(const QString &preferredPapisId) {
 
 void Backend::selectPaper(int row) {
     if (row < 0 || row >= m_papersModel.rowCount()) {
-        const bool changed = (m_currentPaperIndex != -1 || !m_currentPapisId.isEmpty());
+        const bool changed = (m_currentPaperIndex != -1 || !m_currentPapisId.isEmpty() || !m_activeFilePath.isEmpty());
         m_currentPaperIndex = -1;
         m_currentPapisId.clear();
         m_currentPaper.clear();
+        m_activeFilePath.clear();
         if (changed)
             emit selectionChanged();
         clearPdfSearch();
@@ -472,8 +511,11 @@ void Backend::selectPaper(int row) {
     const QString newId = paper ? paper->papisId : QString();
     const bool samePaper = (newId == m_currentPapisId && !newId.isEmpty());
     const QVariantMap newMap = m_papersModel.paperMapAt(row);
+    const QString nextActive = (samePaper && paper && !m_activeFilePath.isEmpty() && paper->files.contains(m_activeFilePath))
+        ? m_activeFilePath
+        : (paper ? paper->pdfPath : QString());
 
-    if (samePaper && row == m_currentPaperIndex && newMap == m_currentPaper) {
+    if (samePaper && row == m_currentPaperIndex && newMap == m_currentPaper && nextActive == m_activeFilePath) {
         if (m_pdfPageCount == 0 && !m_pdfLoading) {
             clearPdfSearch();
             loadCurrentPdf();
@@ -481,15 +523,39 @@ void Backend::selectPaper(int row) {
         return;
     }
 
+    const bool activeChanged = (nextActive != m_activeFilePath);
     m_currentPaperIndex = row;
     m_currentPapisId = newId;
     m_currentPaper = newMap;
+    m_activeFilePath = nextActive;
     emit selectionChanged();
 
-    if (!samePaper || (m_pdfPageCount == 0 && !m_pdfLoading)) {
+    if (!samePaper || activeChanged || (m_pdfPageCount == 0 && !m_pdfLoading)) {
         clearPdfSearch();
         loadCurrentPdf();
     }
+}
+
+bool Backend::selectPaperFile(const QString &filePath) {
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    if (!trimmed.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
+        return openExternalFile(trimmed);
+    if (trimmed == m_activeFilePath && (m_pdfPageCount > 0 || m_pdfLoading))
+        return true;
+    m_activeFilePath = trimmed;
+    emit selectionChanged();
+    clearPdfSearch();
+    loadCurrentPdf();
+    return true;
+}
+
+QString Backend::formatCurrentAuthors(const QString &language) const {
+    const QStringList authors = m_currentPaper.value(QStringLiteral("authors")).toStringList();
+    if (!authors.isEmpty())
+        return PapisDb::formatAuthors(authors, language);
+    return m_currentPaper.value(QStringLiteral("author")).toString();
 }
 
 void Backend::loadCurrentPdf() {
@@ -500,7 +566,7 @@ void Backend::loadCurrentPdf() {
     m_pdfOutline.clear();
     m_pdfErrorCode.clear();
 
-    const QString pdfPath = m_currentPaper.value(QStringLiteral("pdfPath")).toString();
+    const QString pdfPath = activePdfPath();
     if (pdfPath.isEmpty()) {
         m_pdfLoading = false;
         m_pdfStore->clearDocument(revision);
@@ -738,14 +804,19 @@ void Backend::clearPdfSearch() {
 }
 
 bool Backend::openExternalPdf() const {
-    const QString pdfPath = m_currentPaper.value(QStringLiteral("pdfPath")).toString();
-    if (pdfPath.isEmpty() || !QFileInfo::exists(pdfPath))
+    return openExternalFile(activePdfPath());
+}
+
+bool Backend::openExternalFile(const QString &filePath) const {
+    if (filePath.isEmpty() || !QFileInfo::exists(filePath))
         return false;
 
-    const QString sioyek = QStandardPaths::findExecutable(QStringLiteral("sioyek"));
-    if (!sioyek.isEmpty())
-        return QProcess::startDetached(sioyek, {pdfPath});
-    return QProcess::startDetached(QStringLiteral("xdg-open"), {pdfPath});
+    if (filePath.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+        const QString sioyek = QStandardPaths::findExecutable(QStringLiteral("sioyek"));
+        if (!sioyek.isEmpty())
+            return QProcess::startDetached(sioyek, {filePath});
+    }
+    return QProcess::startDetached(QStringLiteral("xdg-open"), {filePath});
 }
 
 bool Backend::openWithApp(const QString &appId) const {
@@ -756,7 +827,7 @@ bool Backend::openWithApp(const QString &appId) const {
         const bool isFolder = app.value(QStringLiteral("isFolder")).toBool();
         const QString target = isFolder
             ? m_currentPaper.value(QStringLiteral("docFolder")).toString()
-            : m_currentPaper.value(QStringLiteral("pdfPath")).toString();
+            : activePdfPath();
         if (target.isEmpty() || !QFileInfo::exists(target))
             return false;
         return QProcess::startDetached(app.value(QStringLiteral("executable")).toString(), {target});
@@ -775,7 +846,7 @@ bool Backend::openPaperFolder() const {
 }
 
 QString Backend::currentAbsolutePath() const {
-    const QString pdf = m_currentPaper.value(QStringLiteral("pdfPath")).toString();
+    const QString pdf = activePdfPath();
     if (!pdf.isEmpty())
         return pdf;
     return m_currentPaper.value(QStringLiteral("docFolder")).toString();

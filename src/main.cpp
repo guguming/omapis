@@ -1,6 +1,8 @@
 // omapis — Minimal three-pane Papis literature browser.
 
 #include <QCommandLineParser>
+#include <QFont>
+#include <QFontInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -18,6 +20,17 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    // Qt Quick composites grayscale NativeTextRendering masks in sRGB without
+    // gamma correction, whereas FreeType's default CFF stem darkening assumes
+    // linear blending and double-darkens OTF/CFF glyphs (notably CJK fonts).
+    QByteArray ftProps = qgetenv("FREETYPE_PROPERTIES");
+    if (!ftProps.contains("no-stem-darkening")) {
+        if (!ftProps.isEmpty())
+            ftProps.append(' ');
+        ftProps.append("cff:no-stem-darkening=1 autofitter:no-stem-darkening=1");
+        qputenv("FREETYPE_PROPERTIES", ftProps);
+    }
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("omapis");
     app.setApplicationVersion("0.1.0");
@@ -39,6 +52,22 @@ int main(int argc, char *argv[]) {
     parser.process(app);
 
     QQuickStyle::setStyle("Material");
+    // Respect fontconfig's configured sans-serif stack (e.g. unified Latin+CJK
+    // fonts set in ~/.config/fontconfig/fonts.conf) instead of a Latin-only
+    // platform theme font that forces mismatched CJK fallback rendering.
+    // Resolve the concrete family name once so all weights (Normal/Medium/
+    // DemiBold/Bold) stay within the same family rather than falling back to
+    // unrelated system fonts.
+    {
+        QFont probe(QStringLiteral("sans-serif"));
+        probe.setStyleHint(QFont::SansSerif);
+        const QString resolved = QFontInfo(probe).family();
+        QFont uiFont = app.font();
+        uiFont.setFamily(resolved.isEmpty() ? QStringLiteral("sans-serif") : resolved);
+        uiFont.setStyleHint(QFont::SansSerif);
+        uiFont.setHintingPreference(QFont::PreferDefaultHinting);
+        app.setFont(uiFont);
+    }
     // Use native FreeType/HarfBuzz hinted text instead of Qt's distance-field
     // shader, which looks hazy at 1x (96 DPI) and especially on CJK glyphs.
     QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);

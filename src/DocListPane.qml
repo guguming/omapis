@@ -37,10 +37,10 @@ Rectangle {
     function moveSelection(delta) {
         if (paperList.count === 0)
             return
-        let cur = backend.currentPaperIndex
-        if (cur < 0)
-            cur = 0
-        const next = Math.max(0, Math.min(paperList.count - 1, cur + delta))
+        const cur = backend.currentPaperIndex
+        const next = cur < 0
+            ? (delta >= 0 ? 0 : paperList.count - 1)
+            : Math.max(0, Math.min(paperList.count - 1, cur + delta))
         backend.selectPaper(next)
         paperList.positionViewAtIndex(next, ListView.Contain)
     }
@@ -338,16 +338,21 @@ Rectangle {
                             anchors.fill: parent
                             anchors.leftMargin: 9
                             anchors.rightMargin: 8
-                            anchors.topMargin: 5
-                            anchors.bottomMargin: 5
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
                             spacing: 2
 
-                            // Primary row: document type glyph + title + pin button (visible if pinned or hovered)
+                            // Primary row: fixed 18px height so showing the on-hover pin button
+                            // never shifts the title or metadata vertically.
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.preferredHeight: 18
+                                Layout.minimumHeight: 18
+                                Layout.maximumHeight: 18
                                 spacing: 6
 
                                 Glyph {
+                                    Layout.alignment: Qt.AlignVCenter
                                     name: "type-" + rowWrapper.typeCategory
                                     iconSize: 13
                                     color: rowWrapper.isCurrent ? theme.foreground : root.mutedColor
@@ -356,6 +361,7 @@ Rectangle {
 
                                 Label {
                                     Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
                                     text: rowWrapper.title
                                     font.pixelSize: 13
                                     font.weight: rowWrapper.isCurrent ? Font.DemiBold : Font.Medium
@@ -366,6 +372,7 @@ Rectangle {
                                 Rectangle {
                                     Layout.preferredWidth: 18
                                     Layout.preferredHeight: 18
+                                    Layout.alignment: Qt.AlignVCenter
                                     radius: Math.min(3, theme.radius)
                                     visible: rowWrapper.pinned || itemHover.hovered || pinHover.hovered
                                     color: pinHover.hovered
@@ -395,6 +402,9 @@ Rectangle {
                             // Secondary row: Year · Abbreviated Venue + trailing Author + fixed File Glyph at far right
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.preferredHeight: 16
+                                Layout.minimumHeight: 16
+                                Layout.maximumHeight: 16
                                 spacing: 6
 
                                 Label {

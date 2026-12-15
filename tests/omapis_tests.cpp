@@ -137,7 +137,7 @@ bool createSampleDb(const QString &dbPath, const QString &paperDir) {
         "doi": "10.3390/mi14101952",
         "ref": "Wang_2023",
         "collection_paths": ["转台及其误差/主轴回转误差"],
-        "files": ["sample.pdf", "supp.zip"],
+        "files": ["sample.pdf", "supp.pdf", "notes.md"],
         "tags": ["气浮轴承", "反转法"]
     })");
 
@@ -337,7 +337,9 @@ private slots:
 
         QCOMPARE(byId["id1"].venue, QStringLiteral("Precis. Eng."));
         QCOMPARE(byId["id1"].typeCategory, QStringLiteral("article"));
-        QCOMPARE(byId["id1"].fileCount, 2);
+        QCOMPARE(byId["id1"].fileCount, 3);
+        QCOMPARE(byId["id1"].files.size(), 3);
+        QCOMPARE(byId["id1"].authors, QStringList({QStringLiteral("Ping Wang"), QStringLiteral("Lingbao Kong")}));
         QCOMPARE(byId["id2"].venue, QStringLiteral("清华大学"));
         QCOMPARE(byId["id2"].typeCategory, QStringLiteral("thesis"));
         QCOMPARE(byId["id2"].fileCount, 1);
@@ -381,6 +383,63 @@ private slots:
         backend.togglePin(QStringLiteral("id3")); // unpin
         backend.setSortAscending(true);
         QCOMPARE(backend.currentPaper().value("year").toString(), QStringLiteral("1972"));
+    }
+
+    void collectionSwitchPreservesActivePaperAndMultiFileSwitch() {
+        QTemporaryDir dir;
+        QVERIFY(writeMinimalPdf(dir.filePath("sample.pdf"), 3));
+        QVERIFY(writeMinimalPdf(dir.filePath("supp.pdf"), 2));
+        QVERIFY(write(dir.filePath("notes.md"), "# Notes\n"));
+        const QString dbPath = dir.filePath("test.sqlite");
+        const QString pinsPath = dir.filePath("pins.json");
+        const QString journalsPath = dir.filePath("journals.json");
+        QVERIFY(createSampleDb(dbPath, dir.path()));
+
+        Backend backend(nullptr, dbPath, pinsPath, journalsPath);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        // Initial load selects id1 (2023) with sample.pdf (3 pages).
+        QCOMPARE(backend.currentPaper().value("papisId").toString(), QStringLiteral("id1"));
+        QTRY_COMPARE(backend.pdfPageCount(), 3);
+
+        // Switching to Uncategorized (which does NOT contain id1) must keep id1 & its PDF displayed,
+        // while clearing the list highlight (currentPaperIndex == -1).
+        backend.selectCollection(QString::fromLatin1(PapisDb::UncategorizedPath));
+        QCOMPARE(backend.visibleCount(), 1);
+        QCOMPARE(backend.currentPaperIndex(), -1);
+        QCOMPARE(backend.currentPaper().value("papisId").toString(), QStringLiteral("id1"));
+        QCOMPARE(backend.pdfPageCount(), 3);
+
+        // Switching back to All Papers restores id1's highlight without reloading.
+        backend.selectCollection(QString());
+        QCOMPARE(backend.currentPaperIndex(), 0);
+        QCOMPARE(backend.currentPaper().value("papisId").toString(), QStringLiteral("id1"));
+
+        // Multi-file switching: switch active PDF from sample.pdf (3 pages) to supp.pdf (2 pages).
+        const QVariantList files = backend.currentPaper().value("files").toList();
+        QCOMPARE(files.size(), 3);
+        QCOMPARE(backend.activeFilePath(), dir.filePath("sample.pdf"));
+        QVERIFY(backend.selectPaperFile(dir.filePath("supp.pdf")));
+        QCOMPARE(backend.activeFilePath(), dir.filePath("supp.pdf"));
+        QCOMPARE(backend.currentAbsolutePath(), dir.filePath("supp.pdf"));
+        QTRY_COMPARE(backend.pdfPageCount(), 2);
+
+        // Author formatting respects UI language (zh: comma-only; en: single final "and").
+        const QStringList fourAuthors{
+            QStringLiteral("Lei Huang"), QStringLiteral("Liping Wang"),
+            QStringLiteral("Weitao Li"), QStringLiteral("Guang Yu")
+        };
+        QCOMPARE(PapisDb::formatAuthors(fourAuthors, QStringLiteral("zh-CN")),
+                 QStringLiteral("Lei Huang, Liping Wang, Weitao Li, Guang Yu"));
+        QCOMPARE(PapisDb::formatAuthors(fourAuthors, QStringLiteral("en")),
+                 QStringLiteral("Lei Huang, Liping Wang, Weitao Li, and Guang Yu"));
+        QCOMPARE(PapisDb::formatAuthors({QStringLiteral("张琳娜"), QStringLiteral("李四")}, QStringLiteral("zh-CN")),
+                 QStringLiteral("张琳娜, 李四"));
+        QCOMPARE(PapisDb::formatAuthors({QStringLiteral("A"), QStringLiteral("B")}, QStringLiteral("en")),
+                 QStringLiteral("A and B"));
+        QCOMPARE(backend.formatCurrentAuthors(QStringLiteral("zh-CN")),
+                 QStringLiteral("Ping Wang, Lingbao Kong"));
+        QCOMPARE(backend.formatCurrentAuthors(QStringLiteral("en")),
+                 QStringLiteral("Ping Wang and Lingbao Kong"));
     }
 
     void readingStatePersistsAcrossRestart() {
@@ -857,6 +916,28 @@ private slots:
         QCOMPARE(pdfView->property("renderWidth").toInt(), contRenderWidthBefore);
         QTest::keyClick(window, '[');
         QTRY_VERIFY(window->property("showTree").toBool());
+
+        QVERIFY(pdfView->property("pageWidth").toInt() > 0);
+        // Symmetric horizontal squeeze: when zoomed wider than the viewport, opening OutlinePane
+        // shrinks pdfView.width and must keep the PDF horizontally centered (squeezing both sides equally).
+        window->resize(1280, 800);
+        QTest::qWait(220);
+        QMetaObject::invokeMethod(pdfPane, "applyZoom", Q_ARG(QVariant, 1.5));
+        QTRY_VERIFY(pdfView->property("contentWidth").toReal() > pdfView->width() + 40);
+        const qreal centeredBefore = (pdfView->property("contentWidth").toReal() - pdfView->width()) / 2.0;
+        QTRY_VERIFY(qAbs(pdfView->property("contentX").toReal() - centeredBefore) <= 2.0);
+        QTest::keyClick(window, 't');
+        QTRY_VERIFY(window->property("showOutline").toBool());
+        QTest::qWait(150);
+        const qreal centeredWithOutline = (pdfView->property("contentWidth").toReal() - pdfView->width()) / 2.0;
+        QVERIFY(centeredWithOutline > centeredBefore + 40.0);
+        QTRY_VERIFY(qAbs(pdfView->property("contentX").toReal() - centeredWithOutline) <= 2.0);
+        QTest::keyClick(window, 't');
+        QTRY_VERIFY(!window->property("showOutline").toBool());
+        QTest::qWait(150);
+        QTRY_VERIFY(qAbs(pdfView->property("contentX").toReal() - centeredBefore) <= 2.0);
+        QMetaObject::invokeMethod(pdfPane, "resetZoom");
+        QTest::qWait(120);
 
         // In-PDF search: re-selecting the same paper must not desync or close the search bar;
         // first Escape blurs the input while keeping highlights for n / Shift+N, second Escape closes it.

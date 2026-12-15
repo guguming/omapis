@@ -28,8 +28,9 @@ Rectangle {
     property int lastPageForDir: 0
 
     readonly property bool inputFocused: pageInput.activeFocus || pdfSearchInput.activeFocus
-    readonly property bool hasPaper: backend.currentPaperIndex >= 0
+    readonly property bool hasPaper: Boolean(backend.currentPaper && backend.currentPaper.papisId)
     readonly property bool hasPdf: hasPaper && Boolean(backend.currentPaper.hasPdf)
+    readonly property var currentFiles: (hasPaper && backend.currentPaper.files) ? backend.currentPaper.files : []
     readonly property bool showingPdf: hasPdf && !showInfo && backend.pdfErrorCode === ""
     readonly property real dpr: (Window.window && Window.window.devicePixelRatio > 0)
         ? Window.window.devicePixelRatio
@@ -75,12 +76,25 @@ Rectangle {
         return root.singlePageMode ? singlePageFlick.fitWidth : pdfList.fitWidth
     }
 
+    function readingStateKey() {
+        const papisId = backend.currentPaper.papisId || ""
+        if (papisId === "")
+            return ""
+        const activePath = backend.activeFilePath || ""
+        const primaryPdf = backend.currentPaper.pdfPath || ""
+        if (activePath !== "" && primaryPdf !== "" && activePath !== primaryPdf) {
+            const slash = activePath.lastIndexOf("/")
+            return papisId + "|" + (slash >= 0 ? activePath.slice(slash + 1) : activePath)
+        }
+        return papisId
+    }
+
     function persistReadingState() {
         if (root.restoringState || !root.hasPdf || backend.pdfPageCount <= 0)
             return
-        const papisId = backend.currentPaper.papisId || ""
-        if (papisId !== "")
-            backend.savePaperReadingState(papisId, root.currentPage, root.zoom)
+        const key = root.readingStateKey()
+        if (key !== "")
+            backend.savePaperReadingState(key, root.currentPage, root.zoom)
     }
 
     onResizingPaneChanged: {
@@ -241,6 +255,8 @@ Rectangle {
     }
 
     function resetZoom() {
+        pdfList.hCenterOffset = 0
+        singlePageFlick.hCenterOffset = 0
         applyZoom(1.0)
     }
 
@@ -412,8 +428,10 @@ Rectangle {
             }
 
             root.restoringState = true
-            const papisId = backend.currentPaper.papisId || ""
-            const saved = papisId !== "" ? backend.paperReadingState(papisId) : ({})
+            pdfList.hCenterOffset = 0
+            singlePageFlick.hCenterOffset = 0
+            const stateKey = root.readingStateKey()
+            const saved = stateKey !== "" ? backend.paperReadingState(stateKey) : ({})
             const savedPage = (saved && saved.page !== undefined)
                 ? Math.max(0, Math.min(backend.pdfPageCount - 1, saved.page))
                 : 0
@@ -438,6 +456,7 @@ Rectangle {
 
             if (root.singlePageMode) {
                 singlePageFlick.contentY = 0
+                singlePageFlick.applyHorizontalCenter()
                 root.restoringState = false
                 Qt.callLater(root.prefetchNeighbors)
             } else {
@@ -448,6 +467,7 @@ Rectangle {
                         pdfList.positionViewAtIndex(savedPage, ListView.Beginning)
                     else
                         pdfList.contentY = -pdfList.topMargin
+                    pdfList.applyHorizontalCenter()
                     root.restoringState = false
                     root.prefetchNeighbors()
                 })
@@ -738,6 +758,158 @@ Rectangle {
                     }
                 }
 
+                // Multi-file switcher pill (shown when the paper has multiple attached files)
+                Rectangle {
+                    id: filesBtn
+                    objectName: "filesMenuButton"
+                    visible: root.hasPaper && root.currentFiles.length > 1
+                    Layout.preferredWidth: filesBtnRow.implicitWidth + 10
+                    Layout.preferredHeight: 26
+                    radius: Math.min(4, theme.radius)
+                    color: filesMenu.opened || filesHover.hovered
+                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
+                        : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.04)
+                    border.width: 1
+                    border.color: filesMenu.opened ? theme.accent : root.dividerColor
+                    HoverHandler { id: filesHover }
+
+                    RowLayout {
+                        id: filesBtnRow
+                        anchors.centerIn: parent
+                        spacing: 4
+
+                        Glyph {
+                            name: "file-multi"
+                            iconSize: 13
+                            color: filesMenu.opened ? theme.accent : theme.foreground
+                        }
+
+                        Label {
+                            text: String(root.currentFiles.length)
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            color: filesMenu.opened ? theme.accent : root.mutedColor
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: filesMenu.opened ? filesMenu.close() : filesMenu.open()
+                    }
+
+                    Popup {
+                        id: filesMenu
+                        objectName: "filesMenu"
+                        y: filesBtn.height + 4
+                        x: filesBtn.width - width
+                        width: Math.min(340, Math.max(230, root.width - 32))
+                        padding: 6
+                        focus: true
+                        background: Rectangle {
+                            color: theme.background
+                            border.width: 1
+                            border.color: root.dividerColor
+                            radius: Math.min(6, theme.radius)
+                        }
+
+                        ColumnLayout {
+                            width: parent.width
+                            spacing: 2
+                            LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+                            LayoutMirroring.childrenInherit: true
+
+                            Repeater {
+                                model: root.currentFiles
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property bool isActivePdf: modelData.isPdf && modelData.path === backend.activeFilePath
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 30
+                                    radius: Math.min(4, theme.radius)
+                                    color: isActivePdf
+                                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                                        : (fileRowHover.hovered
+                                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                                            : "transparent")
+                                    HoverHandler { id: fileRowHover }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 6
+                                        spacing: 6
+
+                                        Rectangle {
+                                            Layout.preferredWidth: extBadgeLabel.implicitWidth + 8
+                                            Layout.preferredHeight: 16
+                                            radius: Math.min(3, theme.radius)
+                                            color: modelData.isPdf
+                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                                                : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09)
+
+                                            Label {
+                                                id: extBadgeLabel
+                                                anchors.centerIn: parent
+                                                text: (modelData.ext || "file").toUpperCase()
+                                                font.pixelSize: 9
+                                                font.weight: Font.DemiBold
+                                                color: modelData.isPdf ? theme.accent : root.mutedColor
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.name || ""
+                                            font.pixelSize: 12
+                                            font.weight: isActivePdf ? Font.Medium : Font.Normal
+                                            color: isActivePdf ? theme.accent : theme.foreground
+                                            elide: Text.ElideMiddle
+                                        }
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 22
+                                            Layout.preferredHeight: 22
+                                            radius: Math.min(3, theme.radius)
+                                            color: fileExtHover.hovered
+                                                ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
+                                                : "transparent"
+                                            HoverHandler { id: fileExtHover }
+                                            Glyph {
+                                                anchors.centerIn: parent
+                                                name: "external"
+                                                iconSize: 12
+                                                color: root.mutedColor
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: function(mouse) {
+                                                    mouse.accepted = true
+                                                    backend.openExternalFile(modelData.path)
+                                                    filesMenu.close()
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.rightMargin: 28
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (modelData.isPdf)
+                                                root.showInfo = false
+                                            backend.selectPaperFile(modelData.path)
+                                            filesMenu.close()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Info / PDF toggle icon button
                 Rectangle {
                     objectName: "infoButton"
@@ -951,6 +1123,32 @@ Rectangle {
                         root.currentPage = idx
                 }
 
+                property real hCenterOffset: 0
+                property bool adjustingContentX: false
+
+                function applyHorizontalCenter() {
+                    if (width <= 0 || contentWidth <= 0)
+                        return
+                    const minX = originX
+                    const maxX = Math.max(minX, originX + contentWidth - width)
+                    const centered = originX + (contentWidth - width) / 2
+                    const target = maxX <= minX
+                        ? minX
+                        : Math.max(minX, Math.min(maxX, centered + hCenterOffset))
+                    adjustingContentX = true
+                    contentX = root.snapPixel(target)
+                    adjustingContentX = false
+                }
+
+                onContentXChanged: {
+                    if (!adjustingContentX && width > 0) {
+                        if (contentWidth > width)
+                            hCenterOffset = contentX - (originX + (contentWidth - width) / 2)
+                        else
+                            hCenterOffset = 0
+                    }
+                }
+
                 onMovementEnded: {
                     contentY = root.snapPixel(contentY)
                     contentX = root.snapPixel(contentX)
@@ -978,11 +1176,15 @@ Rectangle {
                         pdfRenderDebounce.stop()
                         renderWidth = desiredRenderWidth
                     }
+                    if (visible)
+                        applyHorizontalCenter()
                 }
                 onWidthChanged: {
                     if (visible && width > 0 && renderWidth === 0)
                         renderWidth = desiredRenderWidth
+                    applyHorizontalCenter()
                 }
+                onContentWidthChanged: applyHorizontalCenter()
                 onDesiredRenderWidthChanged: {
                     if (!visible || width <= 0)
                         return
@@ -1083,6 +1285,32 @@ Rectangle {
                 contentWidth: Math.max(width, singleSheet.width + 28)
                 contentHeight: Math.max(height, singleSheet.height + 28)
 
+                property real hCenterOffset: 0
+                property bool adjustingContentX: false
+
+                function applyHorizontalCenter() {
+                    if (width <= 0 || contentWidth <= 0)
+                        return
+                    const minX = originX
+                    const maxX = Math.max(minX, originX + contentWidth - width)
+                    const centered = originX + (contentWidth - width) / 2
+                    const target = maxX <= minX
+                        ? minX
+                        : Math.max(minX, Math.min(maxX, centered + hCenterOffset))
+                    adjustingContentX = true
+                    contentX = root.snapPixel(target)
+                    adjustingContentX = false
+                }
+
+                onContentXChanged: {
+                    if (!adjustingContentX && width > 0) {
+                        if (contentWidth > width)
+                            hCenterOffset = contentX - (originX + (contentWidth - width) / 2)
+                        else
+                            hCenterOffset = 0
+                    }
+                }
+
                 onMovementEnded: {
                     contentY = root.snapPixel(contentY)
                     contentX = root.snapPixel(contentX)
@@ -1110,11 +1338,15 @@ Rectangle {
                         singleRenderDebounce.stop()
                         renderWidth = desiredRenderWidth
                     }
+                    if (visible)
+                        applyHorizontalCenter()
                 }
                 onWidthChanged: {
                     if (visible && width > 0 && height > 0 && renderWidth === 0)
                         renderWidth = desiredRenderWidth
+                    applyHorizontalCenter()
                 }
+                onContentWidthChanged: applyHorizontalCenter()
                 onHeightChanged: {
                     if (visible && width > 0 && height > 0 && renderWidth === 0)
                         renderWidth = desiredRenderWidth
@@ -1405,9 +1637,13 @@ Rectangle {
                     }
 
                     Label {
+                        objectName: "detailsAuthorsLabel"
                         Layout.fillWidth: true
-                        visible: Boolean(backend.currentPaper.author)
-                        text: backend.currentPaper.author || ""
+                        readonly property string formattedAuthors: backend.currentPaper
+                            ? backend.formatCurrentAuthors(translator.language)
+                            : ""
+                        visible: formattedAuthors !== ""
+                        text: formattedAuthors
                         font.pixelSize: 13
                         color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.80)
                         wrapMode: Text.Wrap
@@ -1534,6 +1770,109 @@ Rectangle {
                                     text: modelData
                                     font.pixelSize: 11
                                     color: theme.foreground
+                                }
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: root.currentFiles.length > 0
+                        spacing: 6
+
+                        Label {
+                            text: qsTr("Files")
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: root.mutedColor
+                        }
+
+                        Repeater {
+                            model: root.currentFiles
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool isActivePdf: modelData.isPdf && modelData.path === backend.activeFilePath
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
+                                radius: Math.min(4, theme.radius)
+                                color: isActivePdf
+                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
+                                    : (infoFileHover.hovered
+                                        ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
+                                        : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.035))
+                                border.width: 1
+                                border.color: isActivePdf
+                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
+                                    : root.dividerColor
+                                HoverHandler { id: infoFileHover }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 6
+                                    spacing: 8
+
+                                    Rectangle {
+                                        Layout.preferredWidth: infoExtLabel.implicitWidth + 8
+                                        Layout.preferredHeight: 16
+                                        radius: Math.min(3, theme.radius)
+                                        color: modelData.isPdf
+                                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                                            : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09)
+
+                                        Label {
+                                            id: infoExtLabel
+                                            anchors.centerIn: parent
+                                            text: (modelData.ext || "file").toUpperCase()
+                                            font.pixelSize: 9
+                                            font.weight: Font.DemiBold
+                                            color: modelData.isPdf ? theme.accent : root.mutedColor
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.name || ""
+                                        font.pixelSize: 12
+                                        font.weight: isActivePdf ? Font.Medium : Font.Normal
+                                        color: isActivePdf ? theme.accent : theme.foreground
+                                        elide: Text.ElideMiddle
+                                    }
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 22
+                                        Layout.preferredHeight: 22
+                                        radius: Math.min(3, theme.radius)
+                                        color: infoExtHover.hovered
+                                            ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
+                                            : "transparent"
+                                        HoverHandler { id: infoExtHover }
+                                        Glyph {
+                                            anchors.centerIn: parent
+                                            name: "external"
+                                            iconSize: 12
+                                            color: root.mutedColor
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: function(mouse) {
+                                                mouse.accepted = true
+                                                backend.openExternalFile(modelData.path)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.rightMargin: 28
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (modelData.isPdf)
+                                            root.showInfo = false
+                                        backend.selectPaperFile(modelData.path)
+                                    }
                                 }
                             }
                         }

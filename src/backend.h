@@ -35,6 +35,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool sortAscending READ sortAscending WRITE setSortAscending NOTIFY filterChanged)
     Q_PROPERTY(int currentPaperIndex READ currentPaperIndex NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap currentPaper READ currentPaper NOTIFY selectionChanged)
+    Q_PROPERTY(QString activeFilePath READ activeFilePath NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList externalApps READ externalApps CONSTANT)
 
     Q_PROPERTY(int pdfRevision READ pdfRevision NOTIFY pdfChanged)
@@ -78,6 +79,7 @@ public:
 
     int currentPaperIndex() const { return m_currentPaperIndex; }
     QVariantMap currentPaper() const { return m_currentPaper; }
+    QString activeFilePath() const { return m_activeFilePath; }
     QVariantList externalApps() const { return m_externalApps; }
 
     int pdfRevision() const { return m_pdfRevision; }
@@ -106,6 +108,8 @@ public:
     Q_INVOKABLE void setSortAscending(bool ascending);
     Q_INVOKABLE void toggleSortOrder();
     Q_INVOKABLE void selectPaper(int row);
+    Q_INVOKABLE bool selectPaperFile(const QString &filePath);
+    Q_INVOKABLE QString formatCurrentAuthors(const QString &language) const;
     Q_INVOKABLE void togglePin(const QString &papisId);
     Q_INVOKABLE void toggleCurrentPin();
 
@@ -135,6 +139,7 @@ public:
 
     // External opening and path copying.
     Q_INVOKABLE bool openExternalPdf() const;
+    Q_INVOKABLE bool openExternalFile(const QString &filePath) const;
     Q_INVOKABLE bool openWithApp(const QString &appId) const;
     Q_INVOKABLE bool openPaperFolder() const;
     Q_INVOKABLE QString currentRelativePath() const;
@@ -159,7 +164,9 @@ private:
     };
 
     void applyLoadedResult(int generation, PapisDb::LoadResult result);
-    void refilter(const QString &preferredPapisId = {});
+    void refilter(const QString &preferredPapisId = {}, bool preserveCurrent = false);
+    const PaperItem *findPaperById(const QString &papisId) const;
+    QString activePdfPath() const;
     void loadCurrentPdf();
     void loadPins();
     void savePins() const;
@@ -197,6 +204,7 @@ private:
     int m_currentPaperIndex = -1;
     QString m_currentPapisId;
     QVariantMap m_currentPaper;
+    QString m_activeFilePath;
 
     int m_pdfRevision = 0;
     int m_pdfPageCount = 0;

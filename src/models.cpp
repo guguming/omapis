@@ -1,5 +1,6 @@
 #include "models.h"
 
+#include <QFileInfo>
 #include <QHash>
 #include <QRegularExpression>
 #include <algorithm>
@@ -337,28 +338,50 @@ QVariantMap PaperListModel::paperMapAt(int row) const {
     const PaperItem *p = paperAt(row);
     if (!p)
         return {};
+    return paperToMap(*p, m_pinnedSet.contains(p->papisId));
+}
+
+QVariantMap PaperListModel::paperToMap(const PaperItem &p, bool pinned) {
+    QVariantList fileEntries;
+    fileEntries.reserve(p.files.size());
+    int pdfCount = 0;
+    for (const QString &path : p.files) {
+        const QFileInfo fi(path);
+        const bool isPdf = path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive);
+        if (isPdf)
+            ++pdfCount;
+        fileEntries.push_back(QVariantMap{
+            {QStringLiteral("name"), fi.fileName()},
+            {QStringLiteral("path"), path},
+            {QStringLiteral("ext"), fi.suffix().toLower()},
+            {QStringLiteral("isPdf"), isPdf}
+        });
+    }
     return {
-        {QStringLiteral("papisId"), p->papisId},
-        {QStringLiteral("ref"), p->ref},
-        {QStringLiteral("docType"), p->docType},
-        {QStringLiteral("typeCategory"), p->typeCategory},
-        {QStringLiteral("title"), p->title},
-        {QStringLiteral("author"), p->author},
-        {QStringLiteral("shortAuthor"), p->shortAuthor},
-        {QStringLiteral("year"), p->year},
-        {QStringLiteral("venue"), p->venue},
-        {QStringLiteral("rawVenue"), p->rawVenue},
-        {QStringLiteral("journal"), p->journal},
-        {QStringLiteral("university"), p->university},
-        {QStringLiteral("doi"), p->doi},
-        {QStringLiteral("abstractText"), p->abstractText},
-        {QStringLiteral("timeAdded"), p->timeAdded},
-        {QStringLiteral("docFolder"), p->docFolder},
-        {QStringLiteral("pdfPath"), p->pdfPath},
-        {QStringLiteral("hasPdf"), !p->pdfPath.isEmpty()},
-        {QStringLiteral("fileCount"), p->fileCount},
-        {QStringLiteral("tags"), p->tags},
-        {QStringLiteral("collectionPaths"), p->collectionPaths},
-        {QStringLiteral("pinned"), m_pinnedSet.contains(p->papisId)}
+        {QStringLiteral("papisId"), p.papisId},
+        {QStringLiteral("ref"), p.ref},
+        {QStringLiteral("docType"), p.docType},
+        {QStringLiteral("typeCategory"), p.typeCategory},
+        {QStringLiteral("title"), p.title},
+        {QStringLiteral("author"), p.author},
+        {QStringLiteral("authors"), p.authors},
+        {QStringLiteral("shortAuthor"), p.shortAuthor},
+        {QStringLiteral("year"), p.year},
+        {QStringLiteral("venue"), p.venue},
+        {QStringLiteral("rawVenue"), p.rawVenue},
+        {QStringLiteral("journal"), p.journal},
+        {QStringLiteral("university"), p.university},
+        {QStringLiteral("doi"), p.doi},
+        {QStringLiteral("abstractText"), p.abstractText},
+        {QStringLiteral("timeAdded"), p.timeAdded},
+        {QStringLiteral("docFolder"), p.docFolder},
+        {QStringLiteral("pdfPath"), p.pdfPath},
+        {QStringLiteral("hasPdf"), !p.pdfPath.isEmpty()},
+        {QStringLiteral("files"), fileEntries},
+        {QStringLiteral("pdfCount"), pdfCount},
+        {QStringLiteral("fileCount"), p.fileCount},
+        {QStringLiteral("tags"), p.tags},
+        {QStringLiteral("collectionPaths"), p.collectionPaths},
+        {QStringLiteral("pinned"), pinned}
     };
 }

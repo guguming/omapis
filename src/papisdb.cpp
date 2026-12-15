@@ -125,6 +125,58 @@ QString pickFallbackVenue(const QJsonObject &obj) {
     return {};
 }
 
+QString formatSingleAuthorName(const QString &raw) {
+    const QString s = raw.trimmed();
+    if (s.isEmpty())
+        return {};
+    if (!containsCjk(s) && s.count(u',') == 1) {
+        const QString fam = s.section(u',', 0, 0).trimmed();
+        const QString giv = s.section(u',', 1, 1).trimmed();
+        if (!fam.isEmpty() && !giv.isEmpty())
+            return giv + QLatin1Char(' ') + fam;
+    }
+    return s;
+}
+
+QStringList extractAuthors(const QJsonObject &obj, const QString &rawAuthor) {
+    QStringList out;
+    const QJsonArray authorList = obj.value(QStringLiteral("author_list")).toArray();
+    for (const QJsonValue &val : authorList) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject a = val.toObject();
+        const QString fam = jsonString(a, QStringLiteral("family"));
+        const QString giv = jsonString(a, QStringLiteral("given"));
+        QString full;
+        if (!fam.isEmpty() && !giv.isEmpty()) {
+            full = (containsCjk(fam) || containsCjk(giv))
+                ? (fam + giv)
+                : (giv + QLatin1Char(' ') + fam);
+        } else if (!fam.isEmpty()) {
+            full = fam;
+        } else if (!giv.isEmpty()) {
+            full = giv;
+        } else {
+            full = jsonString(a, QStringLiteral("name"));
+        }
+        if (!full.isEmpty())
+            out << full;
+    }
+    if (!out.isEmpty() || rawAuthor.trimmed().isEmpty())
+        return out;
+
+    static const QRegularExpression andSplit(QStringLiteral("\\s+and\\s+"), QRegularExpression::CaseInsensitiveOption);
+    QStringList parts = rawAuthor.split(andSplit, Qt::SkipEmptyParts);
+    if (parts.size() == 1 && rawAuthor.contains(u';'))
+        parts = rawAuthor.split(u';', Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        const QString formatted = formatSingleAuthorName(part);
+        if (!formatted.isEmpty())
+            out << formatted;
+    }
+    return out;
+}
+
 } // namespace
 
 QString PapisDb::resolveLibraryDir(const QString &configPath) {
@@ -205,6 +257,26 @@ QString PapisDb::formatShortAuthor(const QString &author, const QString &firstFa
     return containsCjk(primary) ? (primary + QStringLiteral(" 等")) : (primary + QStringLiteral(" et al."));
 }
 
+QString PapisDb::formatAuthors(const QStringList &authors, const QString &language) {
+    QStringList clean;
+    clean.reserve(authors.size());
+    for (const QString &a : authors) {
+        const QString t = a.trimmed();
+        if (!t.isEmpty())
+            clean << t;
+    }
+    if (clean.isEmpty())
+        return {};
+    if (clean.size() == 1)
+        return clean.first();
+    if (language.startsWith(QLatin1String("zh"), Qt::CaseInsensitive))
+        return clean.join(QStringLiteral(", "));
+    if (clean.size() == 2)
+        return clean[0] + QStringLiteral(" and ") + clean[1];
+    return clean.mid(0, clean.size() - 1).join(QStringLiteral(", "))
+        + QStringLiteral(", and ") + clean.last();
+}
+
 PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath, const JournalAbbreviator *abbreviator) {
     LoadResult result;
     if (dbPath.isEmpty() || !QFileInfo::exists(dbPath)) {
@@ -255,6 +327,7 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath, const JournalAbbrevi
             item.title = item.ref.isEmpty() ? QFileInfo(item.docFolder).fileName() : item.ref;
 
         item.author = jsonString(obj, QStringLiteral("author"));
+        item.authors = extractAuthors(obj, item.author);
         QString firstFamily;
         const QJsonArray authorList = obj.value(QStringLiteral("author_list")).toArray();
         if (!authorList.isEmpty() && authorList.first().isObject()) {
@@ -291,13 +364,21 @@ PapisDb::LoadResult PapisDb::loadAll(const QString &dbPath, const JournalAbbrevi
             }
         }
 
-        const QStringList rawFiles = jsonStringList(obj, QStringLiteral("files"));
-        item.fileCount = rawFiles.size();
+        QStringList rawFiles = jsonStringList(obj, QStringLiteral("files"));
+        const QString notesFile = jsonString(obj, QStringLiteral("notes"));
+        if (!notesFile.isEmpty())
+            rawFiles << notesFile;
+        QSet<QString> seenFiles;
         for (const QString &f : rawFiles) {
             const QString full = QFileInfo(f).isAbsolute() ? f : (item.docFolder + "/" + f);
+            if (seenFiles.contains(full))
+                continue;
+            seenFiles.insert(full);
+            item.files << full;
             if (item.pdfPath.isEmpty() && full.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
                 item.pdfPath = full;
         }
+        item.fileCount = item.files.size();
 
         result.papers.push_back(std::move(item));
     }
