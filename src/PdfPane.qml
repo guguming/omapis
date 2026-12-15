@@ -35,12 +35,11 @@ Rectangle {
     color: root.canvasColor
 
     function currentPageLabel() {
-        if (backend.pdfPageCount <= 0)
+        if (backend.pdfPageCount <= 0 || backend.pdfRevision <= 0)
             return ""
         const idx = Math.max(0, Math.min(backend.pdfPageCount - 1, root.currentPage))
-        if (idx < backend.pdfPageLabels.length && backend.pdfPageLabels[idx] !== "")
-            return backend.pdfPageLabels[idx]
-        return String(idx + 1)
+        const lbl = backend.pdfPageLabel(idx)
+        return lbl !== "" ? lbl : String(idx + 1)
     }
 
     function goToPage(pageIndex, alignBottom) {
@@ -715,25 +714,13 @@ Rectangle {
                     onTriggered: pdfList.renderWidth = pdfList.desiredRenderWidth
                 }
 
-                WheelHandler {
-                    onWheel: function(event) {
-                        if (event.modifiers & Qt.ControlModifier) {
-                            const d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 2
-                            root.zoomByWheel(d)
-                            event.accepted = true
-                            return
-                        }
-                        root.wheelScrollFlickable(pdfList, event, Math.max(160, Math.round(pdfList.height * 0.24)))
-                    }
-                }
-
                 delegate: Item {
                     id: pageDelegate
                     required property int index
 
-                    readonly property real ratio: (index >= 0 && index < backend.pdfPageRatios.length)
-                        ? backend.pdfPageRatios[index]
-                        : 1.414
+                    readonly property real ratio: (backend.pdfRevision > 0 && index >= 0 && index < backend.pdfPageCount)
+                        ? backend.pdfPageRatio(index)
+                        : backend.pdfDefaultPageRatio
                     readonly property int sheetWidth: pdfList.pageWidth
                     readonly property int sheetHeight: Math.round(sheetWidth * ratio)
 
@@ -799,6 +786,24 @@ Rectangle {
                 }
             }
 
+            // Reliable wheel & Ctrl+wheel overlay for continuous PDF view (bypasses Flickable/WheelHandler quirks on Wayland)
+            MouseArea {
+                anchors.fill: pdfList
+                visible: pdfList.visible
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: false
+                z: 5
+                onWheel: function(wheel) {
+                    if (wheel.modifiers & Qt.ControlModifier) {
+                        const d = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.pixelDelta.y * 2
+                        root.zoomByWheel(d)
+                        wheel.accepted = true
+                        return
+                    }
+                    root.wheelScrollFlickable(pdfList, wheel, Math.max(160, Math.round(pdfList.height * 0.24)))
+                }
+            }
+
             // Mode 2: Fast Single-Page PDF view (fits viewport, wheel flips whole pages)
             Flickable {
                 id: singlePageFlick
@@ -809,9 +814,9 @@ Rectangle {
                 contentWidth: Math.max(width, singleSheet.width + 28)
                 contentHeight: Math.max(height, singleSheet.height + 28)
 
-                readonly property real pageRatio: (root.currentPage >= 0 && root.currentPage < backend.pdfPageRatios.length)
-                    ? backend.pdfPageRatios[root.currentPage]
-                    : 1.414
+                readonly property real pageRatio: (backend.pdfRevision > 0 && root.currentPage >= 0 && root.currentPage < backend.pdfPageCount)
+                    ? backend.pdfPageRatio(root.currentPage)
+                    : backend.pdfDefaultPageRatio
                 readonly property real fitWidthByW: Math.max(220, width - 28)
                 readonly property real fitWidthByH: Math.max(220, (height - 28) / Math.max(0.2, pageRatio))
                 readonly property real baseWidth: Math.min(fitWidthByW, fitWidthByH)
@@ -901,46 +906,64 @@ Rectangle {
                         mouse.accepted = false
                     }
                 }
+            }
 
-                // Ctrl+wheel zooms; at fit zoom (or when scrolled to the top/bottom edge while zoomed in), wheel flips pages.
-                WheelHandler {
-                    onWheel: function(event) {
-                        if (event.modifiers & Qt.ControlModifier) {
-                            const d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 2
-                            root.zoomByWheel(d)
-                            event.accepted = true
-                            return
-                        }
-                        const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 2
-                        const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
-                        const fitsVertically = maxY <= 2
-                        const atBottom = singlePageFlick.contentY >= maxY - 2
-                        const atTop = singlePageFlick.contentY <= 2
+            Timer {
+                id: singlePageFlipCooldown
+                interval: 160
+            }
 
-                        if (fitsVertically || (dy < 0 && atBottom) || (dy > 0 && atTop)) {
-                            if (Math.abs(dy) >= 120) {
-                                root.singlePageWheelAccum = 0
-                                if (dy < 0 && root.currentPage + 1 < backend.pdfPageCount)
-                                    root.goToPage(root.currentPage + 1, false)
-                                else if (dy > 0 && root.currentPage > 0)
-                                    root.goToPage(root.currentPage - 1, !fitsVertically)
-                            } else {
-                                root.singlePageWheelAccum += dy
-                                if (Math.abs(root.singlePageWheelAccum) >= 120) {
-                                    const dir = root.singlePageWheelAccum < 0 ? 1 : -1
-                                    root.singlePageWheelAccum = 0
-                                    if (dir > 0 && root.currentPage + 1 < backend.pdfPageCount)
-                                        root.goToPage(root.currentPage + 1, false)
-                                    else if (dir < 0 && root.currentPage > 0)
-                                        root.goToPage(root.currentPage - 1, !fitsVertically)
-                                }
-                            }
-                            event.accepted = true
-                            return
-                        }
-                        root.singlePageWheelAccum = 0
-                        root.wheelScrollFlickable(singlePageFlick, event, 160)
+            // Reliable wheel & Ctrl+wheel overlay for single-page view:
+            // every discrete mouse wheel click flips immediately; touchpad uses smooth threshold + cooldown.
+            MouseArea {
+                objectName: "singlePdfWheelArea"
+                anchors.fill: singlePageFlick
+                visible: singlePageFlick.visible
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: false
+                z: 5
+                onWheel: function(wheel) {
+                    if (wheel.modifiers & Qt.ControlModifier) {
+                        const d = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.pixelDelta.y * 2
+                        root.zoomByWheel(d)
+                        wheel.accepted = true
+                        return
                     }
+                    const isDiscreteMouse = (wheel.pixelDelta.y === 0 && wheel.angleDelta.y !== 0)
+                    const dy = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.pixelDelta.y * 2
+                    if (dy === 0) {
+                        wheel.accepted = true
+                        return
+                    }
+                    const maxY = Math.max(0, singlePageFlick.contentHeight - singlePageFlick.height)
+                    const fitsVertically = maxY <= 2
+                    const atBottom = singlePageFlick.contentY >= maxY - 2
+                    const atTop = singlePageFlick.contentY <= 2
+
+                    if (fitsVertically || (dy < 0 && atBottom) || (dy > 0 && atTop)) {
+                        if (isDiscreteMouse) {
+                            root.singlePageWheelAccum = 0
+                            if (dy < 0 && root.currentPage + 1 < backend.pdfPageCount)
+                                root.goToPage(root.currentPage + 1, false)
+                            else if (dy > 0 && root.currentPage > 0)
+                                root.goToPage(root.currentPage - 1, !fitsVertically)
+                        } else if (!singlePageFlipCooldown.running) {
+                            root.singlePageWheelAccum += dy
+                            if (Math.abs(root.singlePageWheelAccum) >= 60) {
+                                const dir = root.singlePageWheelAccum < 0 ? 1 : -1
+                                root.singlePageWheelAccum = 0
+                                singlePageFlipCooldown.restart()
+                                if (dir > 0 && root.currentPage + 1 < backend.pdfPageCount)
+                                    root.goToPage(root.currentPage + 1, false)
+                                else if (dir < 0 && root.currentPage > 0)
+                                    root.goToPage(root.currentPage - 1, !fitsVertically)
+                            }
+                        }
+                        wheel.accepted = true
+                        return
+                    }
+                    root.singlePageWheelAccum = 0
+                    root.wheelScrollFlickable(singlePageFlick, wheel, 160)
                 }
             }
 
@@ -1060,12 +1083,6 @@ Rectangle {
                 contentWidth: width
                 contentHeight: detailsColumn.implicitHeight + 48
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                WheelHandler {
-                    onWheel: function(event) {
-                        root.wheelScrollFlickable(infoFlick, event, 150)
-                    }
-                }
 
                 ColumnLayout {
                     id: detailsColumn
@@ -1263,6 +1280,17 @@ Rectangle {
                             wrapMode: Text.Wrap
                         }
                     }
+                }
+            }
+
+            MouseArea {
+                anchors.fill: infoFlick
+                visible: infoFlick.visible
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: false
+                z: 5
+                onWheel: function(wheel) {
+                    root.wheelScrollFlickable(infoFlick, wheel, 150)
                 }
             }
 

@@ -94,21 +94,6 @@ Rectangle {
                 model: backend.pdfOutline
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                WheelHandler {
-                    onWheel: function(event) {
-                        outlineList.cancelFlick()
-                        const deltaY = event.pixelDelta.y !== 0
-                            ? event.pixelDelta.y * 1.3
-                            : (event.angleDelta.y / 120.0) * 110
-                        if (deltaY !== 0) {
-                            const minY = outlineList.originY - outlineList.topMargin
-                            const maxY = Math.max(minY, outlineList.originY + outlineList.contentHeight - outlineList.height + outlineList.bottomMargin)
-                            outlineList.contentY = Math.max(minY, Math.min(maxY, outlineList.contentY - deltaY))
-                        }
-                        event.accepted = true
-                    }
-                }
-
                 delegate: Rectangle {
                     id: entryRect
                     required property var modelData
@@ -142,9 +127,9 @@ Rectangle {
 
                         Label {
                             visible: entryRect.entryPage >= 0
-                            text: (entryRect.entryPage >= 0 && entryRect.entryPage < backend.pdfPageLabels.length)
-                                ? backend.pdfPageLabels[entryRect.entryPage]
-                                : (entryRect.entryPage >= 0 ? String(entryRect.entryPage + 1) : "")
+                            text: (entryRect.entryPage >= 0 && backend.pdfRevision > 0)
+                                ? backend.pdfPageLabel(entryRect.entryPage)
+                                : ""
                             font.pixelSize: 10
                             color: root.mutedColor
                         }
@@ -156,6 +141,25 @@ Rectangle {
                         cursorShape: entryRect.entryPage >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: root.pageSelected(entryRect.entryPage)
                     }
+                }
+            }
+
+            MouseArea {
+                anchors.fill: outlineList
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: false
+                z: 5
+                onWheel: function(wheel) {
+                    outlineList.cancelFlick()
+                    const deltaY = wheel.pixelDelta.y !== 0
+                        ? wheel.pixelDelta.y * 1.3
+                        : (wheel.angleDelta.y / 120.0) * 110
+                    if (deltaY !== 0) {
+                        const minY = outlineList.originY - outlineList.topMargin
+                        const maxY = Math.max(minY, outlineList.originY + outlineList.contentHeight - outlineList.height + outlineList.bottomMargin)
+                        outlineList.contentY = Math.max(minY, Math.min(maxY, outlineList.contentY - deltaY))
+                    }
+                    wheel.accepted = true
                 }
             }
 

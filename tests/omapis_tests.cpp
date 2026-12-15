@@ -359,22 +359,31 @@ private slots:
     void pdfStoreLabelsAndSearch() {
         QTemporaryDir dir;
         const QString pdfPath = dir.filePath("sample.pdf");
-        QVERIFY(writeMinimalPdf(pdfPath));
+        QVERIFY(writeMinimalPdf(pdfPath, 3));
 
         PdfStore store;
         const int rev = store.bumpRevision();
         const PdfDocumentMeta meta = store.loadDocument(rev, pdfPath);
         QVERIFY2(meta.error.isEmpty(), qPrintable(meta.error));
-        QCOMPARE(meta.pageCount, 1);
-        QCOMPARE(meta.pageLabels.size(), 1);
-        QCOMPARE(meta.pageLabels[0], QStringLiteral("1"));
+        QCOMPARE(meta.pageCount, 3);
+        QVERIFY(meta.defaultPageRatio > 1.0);
+        QCOMPARE(store.pageLabel(rev, 0), QStringLiteral("1"));
+        QCOMPARE(store.pageLabel(rev, 2), QStringLiteral("3"));
+        QCOMPARE(store.resolvePageInput(rev, QStringLiteral("2")), 1);
 
         const QImage img = store.renderPage(rev, 0, 400);
         QVERIFY(!img.isNull());
+        QCOMPARE(img.width(), 400);
+        QVERIFY(store.isCached(rev, 0, 400));
+        QVERIFY(store.cacheBytes() > 0);
+
+        store.clearRenderCache();
+        QCOMPARE(store.cacheBytes(), qsizetype(0));
+        QVERIFY(!store.isCached(rev, 0, 400));
 
         std::atomic_bool cancelled{false};
         const auto hits = store.searchDocument(rev, QStringLiteral("aerostatic"), cancelled);
-        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.size(), 3);
         QCOMPARE(hits[0].pageIndex, 0);
         QVERIFY(hits[0].w > 0.0 && hits[0].h > 0.0);
     }
@@ -608,9 +617,10 @@ private slots:
 
         sendWheel(singleView, -120);
         QCOMPARE(pdfPane->property("currentPage").toInt(), 1);
-        sendWheel(singleView, -120);
+        // Even a smaller discrete mouse notch (e.g. scaled by Wayland scroll_factor) flips cleanly.
+        sendWheel(singleView, -60);
         QCOMPARE(pdfPane->property("currentPage").toInt(), 2);
-        sendWheel(singleView, 120);
+        sendWheel(singleView, 60);
         QCOMPARE(pdfPane->property("currentPage").toInt(), 1);
 
         // Ctrl+wheel zooms in and out.

@@ -8,15 +8,15 @@
 #include <QSizeF>
 #include <QString>
 #include <QStringList>
-#include <QThreadPool>
+#include <QThread>
 #include <QVector>
+#include <QWaitCondition>
 #include <atomic>
+#include <deque>
+#include <functional>
 #include <memory>
-#include <vector>
 
-namespace Poppler {
-class Document;
-}
+class QPdfDocument;
 
 struct PdfOutlineEntry {
     QString title;
@@ -35,15 +35,14 @@ struct PdfSearchHit {
 struct PdfDocumentMeta {
     int revision = 0;
     int pageCount = 0;
-    QList<double> pageRatios;   // height / width for each page
-    QStringList pageLabels;     // logical page labels (e.g. "i", "1", "5")
+    double defaultPageRatio = 1.414;
     QVector<PdfOutlineEntry> outline;
     QString error;
 };
 
-// Holds the active Poppler::Document and a small LRU cache of rendered pages.
-// Accessed from both the GUI thread (revision bumps) and worker threads
-// (document loading, text searching, and page rendering).
+// Owns the active QPdfDocument (Qt6::Pdf / PDFium), lazy per-page metadata caches,
+// a 64 MB byte-budgeted LRU page bitmap cache, and a 2-tier LIFO render scheduler
+// (visible pages LIFO > low-priority idle neighbor prefetch).
 class PdfStore {
 public:
     PdfStore();
@@ -52,22 +51,41 @@ public:
     int bumpRevision();
     int currentRevision() const;
 
-    // Loads a PDF document on a worker thread and installs it if `revision`
-    // is still current. Safe to call from any thread.
+    // Loads a PDF document lazily (only reads pageCount, page 0 ratio, and bookmarks —
+    // never iterates all pages on open). Safe to call from a worker thread.
     PdfDocumentMeta loadDocument(int revision, const QString &filePath);
 
-    // Clears the currently loaded document.
+    // Releases the active document and all cached page bitmaps.
     void clearDocument(int revision);
 
-    // Renders a single page at `targetWidth` pixels (or returns a cached copy).
+    // Frees all cached page bitmaps while keeping the loaded document ready
+    // (e.g. when the preview pane is hidden with ']').
+    void clearRenderCache();
+
+    // Lazy per-page queries (cached on first lookup).
+    double pageRatio(int revision, int pageIndex);
+    QString pageLabel(int revision, int pageIndex);
+    int resolvePageInput(int revision, const QString &input);
+
+    // Renders a single page at exact `targetWidth` pixels (or returns a cached copy).
     // Returns a null QImage if cancelled or if `revision` is stale.
     QImage renderPage(int revision, int pageIndex, int targetWidth);
 
     // Returns true if the exact (revision, pageIndex, targetWidth) bitmap is already cached.
     bool isCached(int revision, int pageIndex, int targetWidth) const;
+    qsizetype cacheBytes() const;
+
+    // Enqueues a visible-page render at high priority (LIFO) so the newest viewport page
+    // always jumps ahead of scrolled-past pages.
+    void enqueueVisibleRender(int revision, int pageIndex, int targetWidth,
+                              std::shared_ptr<std::atomic_bool> cancelled,
+                              std::function<void(QImage)> onDone);
+
+    // Enqueues a low-priority neighbor prefetch (runs only when no visible render is queued).
+    void enqueuePrefetch(int revision, int pageIndex, int targetWidth);
 
     // Searches text across all pages of the currently loaded PDF (case-insensitive),
-    // returning normalized [0, 1] bounding rectangles per hit.
+    // yielding whenever a visible page render is queued.
     QVector<PdfSearchHit> searchDocument(int revision, const QString &query,
                                          const std::atomic_bool &cancelled);
 
@@ -81,21 +99,49 @@ private:
         }
     };
 
-    mutable QMutex m_mutex;
-    int m_revision = 0;
-    QString m_loadedPath;
-    std::vector<std::unique_ptr<Poppler::Document>> m_docPool;
-    QList<QSizeF> m_pageSizes;
-
     struct CacheEntry {
         CacheKey key;
         QImage image;
+        qsizetype bytes = 0;
     };
-    QList<CacheEntry> m_cache; // Most-recently-used at the back; capped at 32 pages.
+
+    struct RenderJob {
+        int revision = 0;
+        int pageIndex = 0;
+        int width = 0;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::function<void(QImage)> onDone;
+    };
+
+    void workerLoop();
+    void clearCacheLocked();
+    void insertCacheLocked(const CacheKey &key, const QImage &image);
+    QSizeF pagePointSizeLocked(int pageIndex);
+
+    mutable QMutex m_mutex;
+    int m_revision = 0;
+    QString m_loadedPath;
+    std::unique_ptr<QPdfDocument> m_doc;
+    int m_pageCount = 0;
+    double m_defaultRatio = 1.414;
+    QHash<int, QSizeF> m_pageSizes;   // lazily populated on demand
+    QHash<int, QString> m_pageLabels; // lazily populated on demand
+
+    QList<CacheEntry> m_cache; // MRU at back; capped by MaxCacheBytes (64 MiB).
+    qsizetype m_cacheBytes = 0;
+
+    // 2-tier scheduler state: LIFO stack for visible pages, bounded queue for idle prefetch.
+    QMutex m_queueMutex;
+    QWaitCondition m_queueCv;
+    bool m_stopping = false;
+    std::vector<RenderJob> m_visibleStack;
+    std::deque<RenderJob> m_prefetchQueue;
+    std::atomic<int> m_pendingVisible{0};
+    std::unique_ptr<QThread> m_workerThread;
 };
 
-// Serves `image://pdf/<revision>/<pageIndex>/<width>` asynchronously on a
-// dedicated worker pool so PDF rendering never stalls the GUI thread.
+// Serves `image://pdf/<revision>/<pageIndex>/<width>` asynchronously through PdfStore's
+// LIFO visible-page scheduler so scrolling/flipping never stalls on scrolled-past pages.
 class PdfImageProvider : public QQuickAsyncImageProvider {
 public:
     explicit PdfImageProvider(std::shared_ptr<PdfStore> store);
@@ -105,5 +151,4 @@ public:
 
 private:
     std::shared_ptr<PdfStore> m_store;
-    QThreadPool m_pool;
 };

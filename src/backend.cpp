@@ -34,7 +34,6 @@ Backend::Backend(std::shared_ptr<PdfStore> pdfStore,
       m_libraryDir(PapisDb::resolveLibraryDir()) {
     m_papersModel.setPapers(&m_allPapers);
     m_workPool.setMaxThreadCount(2);
-    m_prefetchPool.setMaxThreadCount(1);
 
     loadPins();
     discoverExternalApps();
@@ -58,9 +57,7 @@ Backend::~Backend() {
     if (m_pdfSearchCancel)
         m_pdfSearchCancel->store(true, std::memory_order_relaxed);
     m_pdfStore->bumpRevision();
-    m_prefetchPool.clear();
     m_workPool.clear();
-    m_prefetchPool.waitForDone(2000);
     m_workPool.waitForDone(2000);
 }
 
@@ -360,11 +357,9 @@ void Backend::selectPaper(int row) {
 
 void Backend::loadCurrentPdf() {
     const int revision = m_pdfStore->bumpRevision();
-    m_prefetchPool.clear();
     m_pdfRevision = revision;
     m_pdfPageCount = 0;
-    m_pdfPageRatios.clear();
-    m_pdfPageLabels.clear();
+    m_pdfDefaultPageRatio = 1.414;
     m_pdfOutline.clear();
     m_pdfErrorCode.clear();
 
@@ -398,11 +393,7 @@ void Backend::loadCurrentPdf() {
                 return;
             self->m_pdfLoading = false;
             self->m_pdfPageCount = meta.pageCount;
-            self->m_pdfPageRatios.clear();
-            self->m_pdfPageRatios.reserve(meta.pageRatios.size());
-            for (double ratio : meta.pageRatios)
-                self->m_pdfPageRatios.push_back(ratio);
-            self->m_pdfPageLabels = meta.pageLabels;
+            self->m_pdfDefaultPageRatio = meta.defaultPageRatio;
             self->m_pdfOutline.clear();
             self->m_pdfOutline.reserve(meta.outline.size());
             for (const PdfOutlineEntry &entry : meta.outline) {
@@ -418,38 +409,32 @@ void Backend::loadCurrentPdf() {
     });
 }
 
+double Backend::pdfPageRatio(int pageIndex) const {
+    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount)
+        return m_pdfDefaultPageRatio;
+    return m_pdfStore->pageRatio(m_pdfRevision, pageIndex);
+}
+
+QString Backend::pdfPageLabel(int pageIndex) const {
+    if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount)
+        return {};
+    return m_pdfStore->pageLabel(m_pdfRevision, pageIndex);
+}
+
 int Backend::resolvePageInput(const QString &input) const {
-    const QString trimmed = input.trimmed();
-    if (trimmed.isEmpty() || m_pdfPageCount <= 0)
+    if (m_pdfRevision <= 0 || m_pdfPageCount <= 0)
         return -1;
-
-    // 1. Prefer logical PDF page labels (e.g. "5" -> body page 5, "iv" -> preface iv).
-    for (int i = 0; i < m_pdfPageLabels.size(); ++i) {
-        if (m_pdfPageLabels[i].compare(trimmed, Qt::CaseInsensitive) == 0)
-            return i;
-    }
-
-    // 2. Fall back to 1-based physical page number.
-    bool ok = false;
-    const int physical = trimmed.toInt(&ok);
-    if (ok && physical >= 1)
-        return std::min(m_pdfPageCount - 1, physical - 1);
-
-    return -1;
+    return m_pdfStore->resolvePageInput(m_pdfRevision, input);
 }
 
 void Backend::prefetchPdfPage(int pageIndex, int targetWidth) {
     if (m_pdfRevision <= 0 || pageIndex < 0 || pageIndex >= m_pdfPageCount || targetWidth <= 0)
         return;
-    const int rev = m_pdfRevision;
-    if (m_pdfStore->isCached(rev, pageIndex, targetWidth))
-        return;
-    auto store = m_pdfStore;
-    m_prefetchPool.start([store, rev, pageIndex, targetWidth] {
-        if (store->currentRevision() != rev || store->isCached(rev, pageIndex, targetWidth))
-            return;
-        store->renderPage(rev, pageIndex, targetWidth);
-    }, -1);
+    m_pdfStore->enqueuePrefetch(m_pdfRevision, pageIndex, targetWidth);
+}
+
+void Backend::releasePdfCache() {
+    m_pdfStore->clearRenderCache();
 }
 
 void Backend::searchPdf(const QString &query) {

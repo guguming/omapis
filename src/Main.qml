@@ -41,6 +41,10 @@ ApplicationWindow {
     property bool showTree: true
     // Group B (3 + 4): PDF Outline (default hidden, remembered when Group B toggles) + PDF Preview
     property bool showPreview: true
+    onShowPreviewChanged: {
+        if (!showPreview)
+            backend.releasePdfCache()
+    }
     property bool showOutline: false
     property string toastMessage: ""
 

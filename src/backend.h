@@ -39,8 +39,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(int pdfRevision READ pdfRevision NOTIFY pdfChanged)
     Q_PROPERTY(int pdfPageCount READ pdfPageCount NOTIFY pdfChanged)
-    Q_PROPERTY(QVariantList pdfPageRatios READ pdfPageRatios NOTIFY pdfChanged)
-    Q_PROPERTY(QStringList pdfPageLabels READ pdfPageLabels NOTIFY pdfChanged)
+    Q_PROPERTY(double pdfDefaultPageRatio READ pdfDefaultPageRatio NOTIFY pdfChanged)
     Q_PROPERTY(QVariantList pdfOutline READ pdfOutline NOTIFY pdfChanged)
     Q_PROPERTY(bool pdfLoading READ pdfLoading NOTIFY pdfChanged)
     Q_PROPERTY(QString pdfErrorCode READ pdfErrorCode NOTIFY pdfChanged)
@@ -81,8 +80,7 @@ public:
 
     int pdfRevision() const { return m_pdfRevision; }
     int pdfPageCount() const { return m_pdfPageCount; }
-    QVariantList pdfPageRatios() const { return m_pdfPageRatios; }
-    QStringList pdfPageLabels() const { return m_pdfPageLabels; }
+    double pdfDefaultPageRatio() const { return m_pdfDefaultPageRatio; }
     QVariantList pdfOutline() const { return m_pdfOutline; }
     bool pdfLoading() const { return m_pdfLoading; }
     QString pdfErrorCode() const { return m_pdfErrorCode; }
@@ -108,10 +106,12 @@ public:
     Q_INVOKABLE void togglePin(const QString &papisId);
     Q_INVOKABLE void toggleCurrentPin();
 
-    // Logical page label lookup (matches PDF page label first, then 1-based physical page).
+    // Lazy per-page queries, logical page lookup, idle prefetch, and cache release.
+    Q_INVOKABLE double pdfPageRatio(int pageIndex) const;
+    Q_INVOKABLE QString pdfPageLabel(int pageIndex) const;
     Q_INVOKABLE int resolvePageInput(const QString &input) const;
-    // Warms the PDF page cache in the background for snappy single-page flips and scrolling.
     Q_INVOKABLE void prefetchPdfPage(int pageIndex, int targetWidth);
+    Q_INVOKABLE void releasePdfCache();
 
     // In-PDF text search.
     Q_INVOKABLE void searchPdf(const QString &query);
@@ -176,8 +176,7 @@ private:
 
     int m_pdfRevision = 0;
     int m_pdfPageCount = 0;
-    QVariantList m_pdfPageRatios;
-    QStringList m_pdfPageLabels;
+    double m_pdfDefaultPageRatio = 1.414;
     QVariantList m_pdfOutline;
     bool m_pdfLoading = false;
     QString m_pdfErrorCode;
@@ -193,5 +192,4 @@ private:
     QFileSystemWatcher m_watcher;
     QTimer m_reloadDebounce;
     QThreadPool m_workPool;
-    QThreadPool m_prefetchPool;
 };
