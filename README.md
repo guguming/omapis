@@ -1,10 +1,26 @@
-# Omapis — read-only Papis GUI for Omarchy
+# Omapis — Papis GUI for Omarchy
 
-Omapis is a minimal, keyboard-first [Papis](https://github.com/papis/papis) GUI and literature browser for Omarchy — a read-only reference manager and PDF reader built with C++ and Qt Quick. It reads your Papis SQLite cache directly without locking or duplicating your library.
+A minimal, keyboard-first [Papis](https://github.com/papis/papis) GUI for Omarchy, built with C++ and Qt Quick. It reads your Papis SQLite cache directly — no locking, no duplicating your library.
 
-- **Read-only by design**: reads your Papis SQLite cache (`database-backend = sqlite`) without locking or duplicating data, and watches the database and `~/.config/omapis/journals.json` for live reloads.
-- **Four-pane grouped layout**: `(1)` collapsible collection tree with **Include subfolders** toggle, `(2)` compact two-line paper list with document-type icons, pinned items, normalized journal abbreviations, and folded-corner file indicators, `(3)` collapsible PDF outline (hidden by default), and `(4)` asynchronous `Qt6::Pdf` (PDFium) reader with single-page/continuous modes, logical page input, in-PDF search, and external-open menu.
-- **Native Omarchy integration**: follows the active Omarchy theme (light or dark), Hyprland window rounding, and desktop language live.
+![Omapis main view](assets/screenshots/overview.png)
+
+*Collections, papers, and PDF preview. `t` toggles the outline; `i` toggles paper details.*
+
+| Collections | Paper details |
+| :--- | :--- |
+| <img src="assets/screenshots/collections.png" alt="Collection tree and filtered paper list"> | <img src="assets/screenshots/details.png" alt="Paper details pane"> |
+| *Pick a folder to filter; pinned papers stay on top.* | *Metadata, tags, files, and abstract in one place.* |
+
+## Highlights
+
+- **Read-only**: reads the Papis SQLite cache (`database-backend = sqlite`) and live-reloads when the database or `~/.config/omapis/journals.json` changes.
+- **Four panes**: collection tree with **Include subfolders**, compact paper list (type icons, pins, journal abbreviations, file indicators), collapsible PDF outline, and PDFium reader or details pane.
+- **PDF reader**: single-page/continuous modes, page input, in-PDF search, text selection copy, zoom, external open.
+- **Omarchy native**: follows the active theme, Hyprland window rounding, and desktop language live.
+
+## Library & config
+
+Omapis finds your library through `~/.config/papis/config`; set `OMAPIS_DB` to point at another SQLite cache. Its own state lives outside the library (respecting `XDG_CONFIG_HOME` / `XDG_STATE_HOME`): pins in `omapis/pins.json`, reading positions in `omapis/reading_state.json`, journal overrides in `omapis/journals.json`.
 
 ## Shortcuts
 
@@ -31,18 +47,13 @@ Omapis is a minimal, keyboard-first [Papis](https://github.com/papis/papis) GUI 
 
 ## Build & Install
 
-On Arch/Omarchy, install the build and runtime dependencies:
+On Arch/Omarchy:
 
 ```bash
 sudo pacman -S --needed base-devel cmake pkgconf qt6-base qt6-declarative qt6-svg qt6-webengine sqlite
-```
-
-`qt6-webengine` provides Qt PDF (`Qt6::Pdf`) on Arch; `qt6-svg` supplies the SVG icon engine at runtime.
-
-Then build, test, and install:
-
-```bash
 ./bin/build
 ./bin/test
 cmake --install build --prefix ~/.local
 ```
+
+`qt6-webengine` provides Qt PDF (`Qt6::Pdf`); `qt6-svg` supplies the SVG icon engine at runtime.
